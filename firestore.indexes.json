@@ -133,13 +133,6 @@
       ]
     },
     {
-      "collectionGroup": "paymentRuns",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "paymentDate", "order": "DESCENDING" }
-      ]
-    },
-    {
       "collectionGroup": "fuelPurchases",
       "queryScope": "COLLECTION",
       "fields": [
