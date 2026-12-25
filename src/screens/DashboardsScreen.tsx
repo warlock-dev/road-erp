@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   TrendingUp,
   AlertTriangle,
@@ -8,7 +8,19 @@ import {
   Download,
   Clock,
   ShieldAlert,
+  FileDown,
 } from 'lucide-react';
+import {
+  computeBitumenBenchmark,
+  computeCementBenchmarkBySubcontractor,
+  computeDieselBenchmarkByType,
+  computeMachinePnL,
+  computeSupplierReconciliation,
+  detectDieselOnZeroHours,
+  detectMeterGaps,
+  findDuplicateChallanSlips,
+} from '../lib/advancedAnalytics';
+import { SiteBinderModal } from '../components/SiteBinderModal';
 import {
   compute30DayCashFlow,
   computeRaAgingAndRetention,
@@ -55,11 +67,38 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
     rentContracts,
     rentDues,
     alerts,
+    partyLedger,
     getHolderBalancePaise,
     getPartyBalancePaise,
   } = useApp();
 
   const canSeeMisc = canAccessMiscDemand(profile?.role, settings);
+  const [binderOpen, setBinderOpen] = useState(false);
+
+  // #11 Unit-Cost Benchmarking (zero invented norms — historical medians!)
+  const bitumenBench = useMemo(() => computeBitumenBenchmark(hmpLogs, dispatchTrips), [hmpLogs, dispatchTrips]);
+  const cementBench = useMemo(
+    () => computeCementBenchmarkBySubcontractor(subcontracts, subcontractEntries, parties),
+    [subcontracts, subcontractEntries, parties]
+  );
+  const dieselBench = useMemo(() => computeDieselBenchmarkByType(assets, machineLogs), [assets, machineLogs]);
+
+  // #12 Supplier Bill vs Receipt Reconciliation & Duplicate Slips
+  const supplierRecon = useMemo(
+    () => computeSupplierReconciliation(parties, procurements, fuelPurchases, partyLedger),
+    [parties, procurements, fuelPurchases, partyLedger]
+  );
+  const dupSlips = useMemo(() => findDuplicateChallanSlips(procurements, fuelPurchases), [procurements, fuelPurchases]);
+
+  // #13 Fuel Theft & ANY Meter-Gap Detector
+  const meterGaps = useMemo(() => detectMeterGaps(assets, machineLogs), [assets, machineLogs]);
+  const zeroHrDiesel = useMemo(() => detectDieselOnZeroHours(assets, machineLogs), [assets, machineLogs]);
+
+  // #14 Machine-Level P&L ("Own vs Hire")
+  const machinePnL = useMemo(
+    () => computeMachinePnL(assets, machineLogs, fuelPurchases, cashEntries),
+    [assets, machineLogs, fuelPurchases, cashEntries]
+  );
 
   // Side-by-side multi-project profitability & progress summary
   const projectCards = useMemo(() => {
@@ -396,10 +435,15 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
 
       {/* All Projects Side-by-Side */}
       <div className="space-y-3">
-        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-          <TrendingUp className="h-4 w-4 text-orange-600" />
-          All Projects Side by Side ({projectCards.length})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <TrendingUp className="h-4 w-4 text-orange-600" />
+            All Projects Side by Side ({projectCards.length})
+          </h2>
+          <button type="button" onClick={() => setBinderOpen(true)} className="btn-primary !py-1.5 !text-xs">
+            <FileDown className="h-4 w-4" /> Printable Site Binder (Any Date Range)
+          </button>
+        </div>
 
         {projectCards.length === 0 ? (
           <div className="card p-8 text-center text-sm text-slate-400">
@@ -469,6 +513,167 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
           </div>
         )}
       </div>
+
+      {/* #11 UNIT-COST BENCHMARKING */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="card space-y-2">
+          <h3 className="text-xs font-bold text-slate-900">Bitumen Drums / 100 m (BM/BC)</h3>
+          {bitumenBench.length === 0 ? (
+            <p className="text-[11px] text-slate-400">Add HMP logs &amp; dispatch lengths to benchmark.</p>
+          ) : (
+            <div className="space-y-1 text-xs">
+              {bitumenBench.map((b) => (
+                <div key={b.mixType} className="flex justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                  <span className="font-semibold">{b.mixType} ({b.lengthM} m)</span>
+                  <span className="font-bold text-orange-700">
+                    {b.drumsPer100m !== null ? `${b.drumsPer100m} dr/100m` : `${b.drumsUsed} dr`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card space-y-2">
+          <h3 className="text-xs font-bold text-slate-900">Cement Bags / Metre (Subcontractors)</h3>
+          {cementBench.length === 0 ? (
+            <p className="text-[11px] text-slate-400">Log cement issue + measurements in Subcontracts.</p>
+          ) : (
+            <div className="max-h-44 space-y-1 overflow-y-auto text-xs">
+              {cementBench.slice(0, 8).map((c) => (
+                <div key={c.subcontractId} className={`flex justify-between rounded-lg px-2.5 py-1.5 ${c.isOutlier ? 'bg-rose-50 text-rose-900' : 'bg-slate-50'}`}>
+                  <span className="truncate font-medium">{c.partyName} · {c.workType}</span>
+                  <span className="shrink-0 font-bold">{c.bagsPerM} b/m {c.isOutlier ? '⚠' : ''}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card space-y-2">
+          <h3 className="text-xs font-bold text-slate-900">Diesel L/hr vs Own Fleet Median</h3>
+          {dieselBench.length === 0 ? (
+            <p className="text-[11px] text-slate-400">Log machine hours &amp; diesel to auto-calibrate medians.</p>
+          ) : (
+            <div className="max-h-44 space-y-1 overflow-y-auto text-xs">
+              {dieselBench.slice(0, 8).map((d) => (
+                <div key={d.assetId} className={`flex justify-between rounded-lg px-2.5 py-1.5 ${d.isHighVsMedian ? 'bg-amber-50 text-amber-900' : 'bg-slate-50'}`}>
+                  <span className="truncate font-medium">{d.assetName} ({d.assetCode})</span>
+                  <span className="shrink-0 font-bold">{d.lph} L/hr {d.typeMedianLph ? `(med ${d.typeMedianLph})` : ''}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* #12 SUPPLIER RECONCILIATION & DUPLICATE SLIPS + #13 METER-GAP / FUEL THEFT */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="card space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-900">Supplier Bill vs Receipt Reconciliation</h3>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${dupSlips.length > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'}`}>
+              {dupSlips.length} dup slip(s)
+            </span>
+          </div>
+          {supplierRecon.length === 0 ? (
+            <p className="text-[11px] text-slate-400">No supplier slips or payments logged yet.</p>
+          ) : (
+            <div className="max-h-52 overflow-auto">
+              <table className="w-full text-left text-[11px]">
+                <thead className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                  <tr>
+                    <th className="py-1.5 pr-2">Supplier</th>
+                    <th className="py-1.5 text-right">Slips</th>
+                    <th className="py-1.5 text-right">Paid</th>
+                    <th className="py-1.5 text-right">Flag</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {supplierRecon.slice(0, 12).map((r) => (
+                    <tr key={r.partyId} className={r.flag !== 'ok' ? 'bg-rose-50/60' : ''}>
+                      <td className="py-1.5 pr-2 font-medium">{r.partyName}</td>
+                      <td className="py-1.5 text-right">{formatINR(r.slipValuePaise)}</td>
+                      <td className="py-1.5 text-right">{formatINR(r.paidPaise)}</td>
+                      <td className="py-1.5 text-right font-bold text-rose-700">
+                        {r.flag === 'ok' ? <span className="text-emerald-700">OK</span> : r.flag === 'paid_without_slip' ? 'NO SLIP' : 'OVERPAID'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="card space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-900">Fuel Theft &amp; ANY Meter-Gap Detector</h3>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${meterGaps.length + zeroHrDiesel.length > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+              {meterGaps.length} gaps · {zeroHrDiesel.length} 0-hr diesel
+            </span>
+          </div>
+          {meterGaps.length === 0 && zeroHrDiesel.length === 0 ? (
+            <p className="text-[11px] text-emerald-700">Clean — zero meter gaps or diesel-on-0-hr logs detected!</p>
+          ) : (
+            <div className="max-h-52 space-y-1 overflow-y-auto text-[11px]">
+              {meterGaps.slice(0, 8).map((g) => (
+                <div key={g.currLogId} className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-rose-900">
+                  <b>{g.assetName} ({g.assetCode})</b> · {(g.prevCloseTenths / 10).toFixed(1)} → {(g.currOpenTenths / 10).toFixed(1)} (<b>{g.kind.toUpperCase()} {(g.gapTenths / 10).toFixed(1)}h</b>)
+                </div>
+              ))}
+              {zeroHrDiesel.slice(0, 6).map((z) => (
+                <div key={z.logId} className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-amber-900">
+                  <b>{z.assetName}</b> · {formatLitres(z.dieselMl)} issued on 0 hr / {z.status}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* #14 MACHINE P&L ("OWN VS HIRE") */}
+      {machinePnL.length > 0 && (
+        <div className="card overflow-hidden p-0">
+          <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-900">
+            Machine-Level P&amp;L — Own vs Hire (True ₹/hr)
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Machine</th>
+                  <th className="px-3 py-2">Own/Hire</th>
+                  <th className="px-3 py-2 text-right">Hrs</th>
+                  <th className="px-3 py-2 text-right">Diesel</th>
+                  <th className="px-3 py-2 text-right">Repair</th>
+                  <th className="px-3 py-2 text-right">Hire</th>
+                  <th className="px-3 py-2 text-right">Total</th>
+                  <th className="px-3 py-2 text-right">True ₹/hr</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {machinePnL.slice(0, 15).map((r) => (
+                  <tr key={r.assetId}>
+                    <td className="px-3 py-2 font-semibold">{r.assetName} ({r.assetCode})</td>
+                    <td className="px-3 py-2 uppercase text-[10px] text-slate-500">{r.ownership}</td>
+                    <td className="px-3 py-2 text-right font-mono">{formatMinutesHHMM(r.workingMinutes)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.dieselCostPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.repairCashPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.hireCostPaise)}</td>
+                    <td className="px-3 py-2 text-right font-bold">{formatINR(r.totalCostPaise)}</td>
+                    <td className="px-3 py-2 text-right font-bold text-orange-700">
+                      {r.costPerHourPaise !== null ? formatINR(r.costPerHourPaise) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <SiteBinderModal open={binderOpen} onClose={() => setBinderOpen(false)} />
     </div>
   );
 }

@@ -8,7 +8,18 @@ import {
   Trash2,
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  Table2,
+  ShieldAlert,
 } from 'lucide-react';
+import {
+  computeMachinePnL,
+  computeTankDipGap,
+  detectDieselOnZeroHours,
+  detectMeterGaps,
+} from '../lib/advancedAnalytics';
+import { BulkEntryGridModal, type BulkGridColumn } from '../components/BulkEntryGridModal';
+import { UndoToast } from '../components/UndoToast';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, toPaise } from '../lib/money';
@@ -44,6 +55,8 @@ import {
   saveMachineLog,
   softDeleteFuelPurchase,
   softDeleteMachineLog,
+  restoreSoftDeletedDoc,
+  type TrashCollectionKey,
 } from '../lib/firestoreService';
 import { exportToExcel, exportToPDF } from '../lib/excel';
 
@@ -57,6 +70,7 @@ export function FleetScreen() {
     cashHolders,
     fuelPurchases,
     machineLogs,
+    cashEntries,
     selectedProjectId,
   } = useApp();
   const { t } = useI18n();
@@ -64,6 +78,11 @@ export function FleetScreen() {
   const [tab, setTab] = useState<'machines' | 'diesel' | 'summary'>('machines');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [dipInput, setDipInput] = useState(() => {
+    try { return localStorage.getItem('road_erp_tank_dip_l') || ''; } catch { return ''; }
+  });
+  const [undoItem, setUndoItem] = useState<{ col: TrashCollectionKey; id: string; label: string } | null>(null);
 
   // Machine log form state
   const [mDate, setMDate] = useState(todayISO());
@@ -380,6 +399,121 @@ export function FleetScreen() {
     });
   };
 
+  // #6 Same as Yesterday helper (pre-fills operator, opening meter = last close, hire basis/rate, Fiori bags/trip)
+  const applySameAsYesterday = (assetId?: string) => {
+    const targetId = assetId || mAssetId;
+    if (!targetId) return;
+    const prev = machineLogs
+      .filter((l) => !l.deleted && l.assetId === targetId)
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (!prev) {
+      flash('No previous log found for this machine.');
+      return;
+    }
+    if (prev.closeReadingTenths !== undefined) {
+      setMOpen(fromReadingTenths(prev.closeReadingTenths));
+    }
+    if (prev.hireBasis) setHBasis(prev.hireBasis);
+    if (prev.hireRatePaise) setHRate(String(fromPaise(prev.hireRatePaise)));
+    if (prev.fioriTrips && prev.fioriCementBags) {
+      setFBagsPerTrip(String(Math.round(prev.fioriCementBags / prev.fioriTrips)));
+    }
+    flash(`Pre-filled from ${formatDDMMYYYY(prev.date)} (open meter = ${fromReadingTenths(prev.closeReadingTenths) || '—'}).`);
+  };
+
+  // #13 Fuel Theft & Meter-Tampering detectors (ANY gap!)
+  const meterGaps = useMemo(
+    () => detectMeterGaps(assets, machineLogs.filter((l) => !selectedProjectId || l.projectId === selectedProjectId)),
+    [assets, machineLogs, selectedProjectId]
+  );
+  const zeroHrDiesel = useMemo(
+    () => detectDieselOnZeroHours(assets, machineLogs.filter((l) => !selectedProjectId || l.projectId === selectedProjectId)),
+    [assets, machineLogs, selectedProjectId]
+  );
+  const tankDipCheck = useMemo(
+    () =>
+      computeTankDipGap(
+        fuelPurchases.filter((f) => !selectedProjectId || f.projectId === selectedProjectId),
+        machineLogs.filter((l) => !selectedProjectId || l.projectId === selectedProjectId),
+        dipInput.trim() ? Number(dipInput) : null
+      ),
+    [fuelPurchases, machineLogs, selectedProjectId, dipInput]
+  );
+  // #14 Machine-level P&L ("Own vs Hire")
+  const machinePnL = useMemo(
+    () =>
+      computeMachinePnL(
+        assets,
+        machineLogs.filter((l) => !selectedProjectId || l.projectId === selectedProjectId),
+        fuelPurchases.filter((f) => !selectedProjectId || f.projectId === selectedProjectId),
+        cashEntries
+      ),
+    [assets, machineLogs, fuelPurchases, cashEntries, selectedProjectId]
+  );
+
+  // #8 Bulk Machine / Diesel entry grid config
+  const bulkCols: BulkGridColumn[] = useMemo(
+    () => [
+      { key: 'date', label: 'Date', type: 'date', width: '125px' },
+      { key: 'assetId', label: 'Machine', type: 'select', options: assets.map((a) => ({ value: a.id, label: `${a.name} (${a.code})` })), width: '170px' },
+      { key: 'status', label: 'Status', type: 'select', options: MACHINE_STATUSES.map((s) => ({ value: s, label: s })), width: '110px' },
+      { key: 'open', label: 'Open Mtr', type: 'number', placeholder: '865.1' },
+      { key: 'close', label: 'Close Mtr', type: 'number', placeholder: '869.0' },
+      { key: 'hrs', label: 'Or Hrs', type: 'number', placeholder: '0' },
+      { key: 'diesel', label: 'Diesel (L)', type: 'number', placeholder: '40' },
+      { key: 'operator', label: 'Operator', type: 'text', placeholder: 'Name' },
+    ],
+    [assets]
+  );
+
+  const handleBulkSaveMachines = async (rows: Array<Record<string, string>>): Promise<number> => {
+    if (!profile) return 0;
+    const projId = mProject || selectedProjectId || projects[0]?.id || '';
+    if (!projId) throw new Error('Select a project first.');
+    let count = 0;
+    for (const r of rows) {
+      if (!r.assetId) continue;
+      const asset = assets.find((a) => a.id === r.assetId);
+      if (!asset) continue;
+      const dt = r.date || mDate || todayISO();
+      const openT = toReadingTenths(r.open || '');
+      const closeT = toReadingTenths(r.close || '');
+      const mins =
+        openT !== undefined && closeT !== undefined
+          ? meterTenthsToMinutes(openT, closeT)
+          : hmToMinutes(r.hrs || '0', '0');
+      const dMl = toMl(r.diesel || '0');
+      if (mins === 0 && dMl === 0 && (r.status || 'working') === 'working') continue;
+      await saveMachineLog(
+        profile,
+        settings,
+        {
+          id: newClientId('mlog'),
+          date: dt,
+          fy: getFY(dt, settings.fyStartMonth),
+          projectId: projId,
+          assetId: asset.id,
+          assetName: asset.name,
+          assetCode: asset.code,
+          assetType: asset.type,
+          status: (r.status as MachineStatus) || 'working',
+          openReadingTenths: openT,
+          closeReadingTenths: closeT,
+          runningMinutes: mins,
+          dieselMl: dMl,
+          remarks: r.operator?.trim() ? `Op: ${r.operator.trim()}` : undefined,
+          createdBy: profile.uid,
+          deleted: false,
+          clientCreatedAt: new Date().toISOString(),
+        },
+        []
+      );
+      count++;
+    }
+    if (count > 0) flash(`Bulk saved ${count} machine/diesel log(s)!`);
+    return count;
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -389,7 +523,11 @@ export function FleetScreen() {
             Exact integer minutes &amp; meter tenths (no HH.MM bug). Balance Hours computed only when a norm is set in Masters.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setBulkOpen(true)} className="btn-primary">
+            <Table2 className="h-4 w-4" />
+            Bulk Grid
+          </button>
           <button type="button" onClick={handleExportExcel} className="btn-secondary">
             <Download className="h-4 w-4" />
             {t('exportExcel')}
@@ -417,6 +555,52 @@ export function FleetScreen() {
           <div className="text-[11px] font-medium text-slate-500">Issued to Fleet</div>
           <div className="text-lg font-bold text-orange-700">{formatLitres(tankStats.issuedMl)}</div>
         </div>
+      </div>
+
+      {/* #13 Fuel Theft, ANY Meter Gap & Tank Dip Banner */}
+      {(meterGaps.length > 0 || zeroHrDiesel.length > 0) && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-bold">
+            <ShieldAlert className="h-4 w-4 text-rose-600" />
+            Fuel Theft / Meter-Tampering Detector ({meterGaps.length} meter gap, {zeroHrDiesel.length} diesel-on-0-hr)
+          </div>
+          {meterGaps.slice(0, 4).map((g) => (
+            <div key={g.currLogId} className="text-[11px]">
+              • <b>{g.assetName} ({g.assetCode})</b> on {formatDDMMYYYY(g.currDate)}: prev close{' '}
+              <b>{fromReadingTenths(g.prevCloseTenths)}</b> → open <b>{fromReadingTenths(g.currOpenTenths)}</b>{' '}
+              (<span className="font-bold uppercase">{g.kind} {(g.gapTenths / 10).toFixed(1)} hr</span>)
+            </div>
+          ))}
+          {zeroHrDiesel.slice(0, 3).map((z) => (
+            <div key={z.logId} className="text-[11px]">
+              • <b>{z.assetName} ({z.assetCode})</b> on {formatDDMMYYYY(z.date)}: issued{' '}
+              <b>{formatLitres(z.dieselMl)}</b> with <b>0 hr / {z.status}</b>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Optional physical tank dip check */}
+      <div className="card flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-slate-700">Physical Dip Reading (L, opt):</span>
+          <input
+            type="number"
+            step="0.1"
+            value={dipInput}
+            onChange={(e) => {
+              setDipInput(e.target.value);
+              try { localStorage.setItem('road_erp_tank_dip_l', e.target.value); } catch { /* ignore */ }
+            }}
+            placeholder="e.g. 420"
+            className="input-field w-28 py-1 text-xs"
+          />
+        </div>
+        {tankDipCheck.gapL !== null && (
+          <div className={`font-bold ${Math.abs(tankDipCheck.gapL) > 5 ? 'text-rose-700' : 'text-emerald-700'}`}>
+            Book: {tankDipCheck.bookStockL} L · Dip: {tankDipCheck.physicalDipL} L · Gap: {tankDipCheck.gapL > 0 ? '+' : ''}{tankDipCheck.gapL} L
+          </div>
+        )}
       </div>
 
       {msg && (
@@ -461,7 +645,15 @@ export function FleetScreen() {
                   <option value="">Project *</option>
                   {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
-                <select value={mAssetId} onChange={(e) => setMAssetId(e.target.value)} required className="input-field">
+                <select
+                  value={mAssetId}
+                  onChange={(e) => {
+                    setMAssetId(e.target.value);
+                    applySameAsYesterday(e.target.value);
+                  }}
+                  required
+                  className="input-field"
+                >
                   <option value="">Vehicle / Machine *</option>
                   {assets.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -469,9 +661,19 @@ export function FleetScreen() {
                     </option>
                   ))}
                 </select>
-                <select value={mStatus} onChange={(e) => setMStatus(e.target.value as MachineStatus)} className="input-field">
-                  {MACHINE_STATUSES.map((st) => <option key={st} value={st}>{t(st)}</option>)}
-                </select>
+                <div className="flex gap-1.5">
+                  <select value={mStatus} onChange={(e) => setMStatus(e.target.value as MachineStatus)} className="input-field flex-1">
+                    {MACHINE_STATUSES.map((st) => <option key={st} value={st}>{t(st)}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => applySameAsYesterday()}
+                    className="btn-secondary shrink-0 px-2"
+                    title="Same as Yesterday"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
@@ -566,6 +768,7 @@ export function FleetScreen() {
                                 const r = window.prompt('Reason for delete:');
                                 if (r === null) return;
                                 await softDeleteMachineLog(profile, settings, l, r || 'Deleted');
+                                setUndoItem({ col: 'machineLogs', id: l.id, label: `${l.assetName || 'Machine'} log` });
                               }}
                               className="rounded p-1 text-slate-400 hover:text-rose-600"
                             >
@@ -647,6 +850,7 @@ export function FleetScreen() {
                           const r = window.prompt('Reason for delete:');
                           if (r === null) return;
                           await softDeleteFuelPurchase(profile, settings, f, r || 'Deleted');
+                          setUndoItem({ col: 'fuelPurchases', id: f.id, label: `Diesel ${formatLitres(f.qtyMl)}` });
                         }}
                         className="rounded p-1 text-slate-400 hover:text-rose-600"
                       >
@@ -661,8 +865,9 @@ export function FleetScreen() {
         </div>
       )}
 
-      {/* FLEET SUMMARY / BALANCE HOURS */}
+      {/* FLEET SUMMARY / BALANCE HOURS & #14 MACHINE P&L */}
       {tab === 'summary' && (
+        <div className="space-y-4">
         <div className="card overflow-hidden p-0">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -703,7 +908,65 @@ export function FleetScreen() {
             </table>
           </div>
         </div>
+
+        {/* #14 Machine-Level P&L ("Own vs Hire") */}
+        <div className="card overflow-hidden p-0">
+          <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-800">
+            Machine-Level P&amp;L — True ₹/Hour Operating Cost (Own vs Hire)
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Machine</th>
+                  <th className="px-3 py-2">Own/Hire</th>
+                  <th className="px-3 py-2 text-right">Hrs</th>
+                  <th className="px-3 py-2 text-right">Diesel ₹</th>
+                  <th className="px-3 py-2 text-right">Repair ₹</th>
+                  <th className="px-3 py-2 text-right">Hire ₹</th>
+                  <th className="px-3 py-2 text-right">Total ₹</th>
+                  <th className="px-3 py-2 text-right">True ₹/hr</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {machinePnL.map((r) => (
+                  <tr key={r.assetId}>
+                    <td className="px-3 py-2 font-semibold">{r.assetName} <span className="text-slate-400">({r.assetCode})</span></td>
+                    <td className="px-3 py-2 uppercase text-[10px] text-slate-500">{r.ownership}</td>
+                    <td className="px-3 py-2 text-right font-mono">{formatMinutesHHMM(r.workingMinutes)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.dieselCostPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.repairCashPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.hireCostPaise)}</td>
+                    <td className="px-3 py-2 text-right font-bold">{formatINR(r.totalCostPaise)}</td>
+                    <td className="px-3 py-2 text-right font-bold text-orange-700">
+                      {r.costPerHourPaise !== null ? formatINR(r.costPerHourPaise) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        </div>
       )}
+
+      <BulkEntryGridModal
+        open={bulkOpen}
+        title="Bulk Machine & Diesel Entry Grid"
+        columns={bulkCols}
+        defaultRow={() => ({ date: mDate || todayISO(), assetId: '', status: 'working', open: '', close: '', hrs: '', diesel: '', operator: '' })}
+        onSave={handleBulkSaveMachines}
+        onClose={() => setBulkOpen(false)}
+      />
+      <UndoToast
+        message={undoItem ? `Deleted ${undoItem.label}` : null}
+        onUndo={async () => {
+          if (profile && undoItem) {
+            await restoreSoftDeletedDoc(profile, undoItem.col, undoItem.id, 'Undo delete within 10s');
+          }
+        }}
+        onDismiss={() => setUndoItem(null)}
+      />
     </div>
   );
 }

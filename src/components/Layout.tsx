@@ -22,10 +22,14 @@ import {
   ClipboardCheck,
   TrendingUp,
   Download,
+  Search,
+  FileDown,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatDDMMYYYY } from '../lib/dates';
+import { GlobalSearchModal } from './GlobalSearchModal';
+import { SiteBinderModal } from './SiteBinderModal';
 
 export type RouteKey =
   | 'home'
@@ -63,8 +67,24 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
     alerts,
     signOut,
     switchLang,
+    truncatedCols,
+    loadMore,
   } = useApp();
   const { lang, t } = useI18n();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [binderOpen, setBinderOpen] = useState(false);
+
+  // Ctrl+K / Cmd+K global search shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Tier 2.4: native PWA install prompt banner
   const [installEvent, setInstallEvent] = useState<(Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null>(null);
@@ -245,6 +265,29 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                title="Search (Ctrl+K)"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Search</span>
+                <kbd className="hidden rounded bg-white px-1 text-[10px] font-bold text-slate-400 md:inline">Ctrl+K</kbd>
+              </button>
+
+              {(role === 'owner' || role === 'accountant') && (
+                <button
+                  type="button"
+                  onClick={() => setBinderOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  title="Printable Site Audit Binder (PDF)"
+                >
+                  <FileDown className="h-3.5 w-3.5 text-orange-600" />
+                  <span className="hidden md:inline">Binder PDF</span>
+                </button>
+              )}
+
               {/* Sync / Offline Badge */}
               <div
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
@@ -304,6 +347,25 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
               </span>
             </div>
           )}
+          {truncatedCols.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/90 px-4 py-1 text-[11px] font-medium text-amber-900">
+              <span>
+                Cap reached on: {truncatedCols.map((c) => `${c.key} (${c.limit}+)`).join(', ')} — older records exist.
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {truncatedCols.slice(0, 3).map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => loadMore(c.key)}
+                    className="rounded bg-amber-700 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-amber-800"
+                  >
+                    Load older {c.key}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {syncError && (
             <div className="flex items-center justify-between gap-2 border-t border-rose-200 bg-rose-50 px-4 py-1.5 text-[11px] font-medium text-rose-800">
               <span className="truncate">Sync warning: {syncError}</span>
@@ -343,6 +405,9 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
           </div>
         </nav>
       </div>
+
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={setRoute} />
+      <SiteBinderModal open={binderOpen} onClose={() => setBinderOpen(false)} />
     </div>
   );
 }

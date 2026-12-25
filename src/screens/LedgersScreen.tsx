@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { ArrowLeft, Download, FileText, Plus, AlertTriangle, MessageCircle } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Plus, AlertTriangle, MessageCircle, Clock } from 'lucide-react';
 import { buildWhatsAppShareUrl, formatPartyStatementWhatsApp } from '../lib/intelligenceUtils';
+import { RecordHistoryModal } from '../components/RecordHistoryModal';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, parseStrictRupeeInput } from '../lib/money';
@@ -35,6 +36,7 @@ export function LedgersScreen() {
   const [projectId, setProjectId] = useState(selectedProjectId || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [historyDoc, setHistoryDoc] = useState<{ id: string; label: string } | null>(null);
 
   const canPostManual = profile?.role === 'owner' || profile?.role === 'accountant';
 
@@ -320,6 +322,7 @@ export function LedgersScreen() {
                     <th className="px-3 py-2.5 text-right">Billed / Earned</th>
                     <th className="px-3 py-2.5 text-right">Paid / Adv</th>
                     <th className="px-3 py-2.5 text-right">Balance</th>
+                    {canPostManual && <th className="no-print px-2 py-2.5 text-right">Hist</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -343,6 +346,18 @@ export function LedgersScreen() {
                       >
                         {formatINR(r.runningPaise)}
                       </td>
+                      {canPostManual && (
+                        <td className="no-print px-2 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryDoc({ id: r.id, label: `${formatDDMMYYYY(r.date)} · ${r.note}` })}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                            title="Record history"
+                          >
+                            <Clock className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -350,6 +365,11 @@ export function LedgersScreen() {
             </div>
           )}
         </div>
+        <RecordHistoryModal
+          docId={historyDoc?.id ?? null}
+          label={historyDoc?.label}
+          onClose={() => setHistoryDoc(null)}
+        />
       </div>
     );
   }

@@ -8,7 +8,11 @@ import {
   Download,
   CheckCircle2,
   AlertTriangle,
+  Table2,
+  Copy,
 } from 'lucide-react';
+import { findDuplicateChallanSlips } from '../lib/advancedAnalytics';
+import { BulkEntryGridModal, type BulkGridColumn } from '../components/BulkEntryGridModal';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, fromPaise, toPaise } from '../lib/money';
@@ -63,6 +67,7 @@ export function PlantScreen() {
     hmpLogs,
     dispatchTrips,
     machineLogs,
+    fuelPurchases,
     selectedProjectId,
   } = useApp();
   const { t } = useI18n();
@@ -70,6 +75,7 @@ export function PlantScreen() {
   const [tab, setTab] = useState<PlantTab>('procurement');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bulkMode, setBulkMode] = useState<'procurement' | 'dispatch' | null>(null);
 
   const flash = (s: string) => {
     setMsg(s);
@@ -516,6 +522,130 @@ export function PlantScreen() {
     ]);
   };
 
+  const dupSlipFlags = useMemo(
+    () => findDuplicateChallanSlips(procurements, fuelPurchases),
+    [procurements, fuelPurchases]
+  );
+
+  const copyLastHmpOpen = () => {
+    const prev = hmpLogs
+      .filter((h) => !h.deleted && (!hProject || h.projectId === hProject))
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (!prev) {
+      flash('No previous HMP log found.');
+      return;
+    }
+    const close = prev.physicalDrumCount ?? prev.bitumenCloseDrums;
+    setHOpenDr(String(close));
+    setHMix(prev.mixType);
+    flash(`Pre-filled opening drums = ${close} (${prev.physicalDrumCount !== undefined ? 'physical' : 'book'} close of ${formatDDMMYYYY(prev.date)}).`);
+  };
+
+  const bulkProcCols: BulkGridColumn[] = useMemo(
+    () => [
+      { key: 'date', label: 'Date', type: 'date', width: '125px' },
+      { key: 'partyId', label: 'Supplier', type: 'select', options: parties.map((p) => ({ value: p.id, label: p.name })), width: '150px' },
+      { key: 'materialId', label: 'Material', type: 'select', options: materials.map((m) => ({ value: m.id, label: `${m.name} (${m.unit})` })), width: '150px' },
+      { key: 'challanNo', label: 'Challan #', type: 'text', placeholder: 'CH-101' },
+      { key: 'vehicle', label: 'Vehicle', type: 'text', placeholder: '0963' },
+      { key: 'gross', label: 'Gross kg', type: 'number' },
+      { key: 'tare', label: 'Tare kg', type: 'number' },
+      { key: 'qty', label: 'Or Qty', type: 'number' },
+      { key: 'rate', label: 'Rate ₹', type: 'number' },
+    ],
+    [parties, materials]
+  );
+
+  const bulkDispatchCols: BulkGridColumn[] = useMemo(
+    () => [
+      { key: 'date', label: 'Date', type: 'date', width: '125px' },
+      { key: 'vehicle', label: 'Vehicle *', type: 'text', placeholder: '0963' },
+      { key: 'mixType', label: 'Mix', type: 'select', options: [{ value: 'BM', label: 'BM' }, { value: 'BC', label: 'BC' }, { value: 'other', label: 'Other' }] },
+      { key: 'outTime', label: 'Out Time', type: 'text', placeholder: '08:30' },
+      { key: 'lengthM', label: 'Length (m)', type: 'number' },
+      { key: 'weightKg', label: 'Wt (kg)', type: 'number' },
+      { key: 'dieselL', label: 'Diesel (L)', type: 'number' },
+    ],
+    []
+  );
+
+  const handleBulkSave = async (rows: Array<Record<string, string>>): Promise<number> => {
+    if (!profile) return 0;
+    const projId = selectedProjectId || pProject || dProject || projects[0]?.id || '';
+    if (!projId) throw new Error('Select a project first.');
+    let saved = 0;
+
+    if (bulkMode === 'procurement') {
+      for (const r of rows) {
+        if (!r.partyId || !r.materialId) continue;
+        const party = parties.find((p) => p.id === r.partyId);
+        const mat = materials.find((m) => m.id === r.materialId);
+        if (!party || !mat) continue;
+        const dt = r.date || todayISO();
+        const gross = Math.round(Number(r.gross) || 0);
+        const tare = Math.round(Number(r.tare) || 0);
+        const wb = gross > 0 && tare >= 0 ? calcWeighbridgeNet(gross, tare) : null;
+        const netKg = wb && wb.computedNetKg > 0 ? wb.computedNetKg : 0;
+        const ratePaise = toPaise(r.rate || '0');
+        const qtyVal = netKg > 0 ? netKg / 1000 : Number(r.qty) || 0;
+        if (qtyVal <= 0 || ratePaise <= 0) continue;
+        const amt = netKg > 0 ? calcWeightAmountPaise(netKg, ratePaise) : Math.round(qtyVal * ratePaise);
+        const proc: Procurement = {
+          id: newClientId('proc'),
+          date: dt,
+          fy: getFY(dt, settings.fyStartMonth),
+          projectId: projId,
+          partyId: party.id,
+          partyName: party.name,
+          materialId: mat.id,
+          materialName: mat.name,
+          unit: mat.unit,
+          challanOrRstNo: r.challanNo?.trim() || undefined,
+          vehicleCode: r.vehicle ? normalizeVehicleCode(r.vehicle) : undefined,
+          grossKg: gross || undefined,
+          tareKg: tare || undefined,
+          netKg: netKg || undefined,
+          qtyScaled: toQtyScaled(String(qtyVal)),
+          ratePaise,
+          loadingPaise: 0,
+          amountPaise: amt,
+          paidAmountPaise: 0,
+          createdBy: profile.uid,
+          deleted: false,
+          clientCreatedAt: new Date().toISOString(),
+        };
+        await saveProcurement(profile, settings, proc);
+        saved++;
+      }
+      if (saved > 0) flash(`Bulk saved ${saved} weighbridge / procurement slip(s)!`);
+    } else if (bulkMode === 'dispatch') {
+      for (const r of rows) {
+        if (!r.vehicle?.trim()) continue;
+        const dt = r.date || todayISO();
+        const code = normalizeVehicleCode(r.vehicle);
+        const trip: DispatchTrip = {
+          id: newClientId('dsp'),
+          date: dt,
+          fy: getFY(dt, settings.fyStartMonth),
+          projectId: projId,
+          vehicleCode: code,
+          mixType: (r.mixType as MixType) || 'BM',
+          plantOutTime: r.outTime || '08:00',
+          lengthMm: r.lengthM ? lengthToMm(r.lengthM, 'm') : undefined,
+          weightKg: r.weightKg ? Math.round(Number(r.weightKg)) : undefined,
+          dieselMl: r.dieselL ? toMl(r.dieselL) : undefined,
+          createdBy: profile.uid,
+          deleted: false,
+          clientCreatedAt: new Date().toISOString(),
+        };
+        await saveDispatchTrip(profile, settings, trip);
+        saved++;
+      }
+      if (saved > 0) flash(`Bulk saved ${saved} dispatch trip(s)!`);
+    }
+    return saved;
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -525,11 +655,34 @@ export function PlantScreen() {
             Crusher weighbridge auto-calc, calculated stock ledger, 2-step transfers, HMP (no JMF) &amp; length-first dispatch trips.
           </p>
         </div>
-        <button type="button" onClick={handleExportAll} className="btn-secondary">
-          <Download className="h-4 w-4" />
-          {t('exportExcel')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setBulkMode('procurement')} className="btn-primary">
+            <Table2 className="h-4 w-4" /> Bulk Slips
+          </button>
+          <button type="button" onClick={() => setBulkMode('dispatch')} className="btn-secondary">
+            <Table2 className="h-4 w-4" /> Bulk Dispatch
+          </button>
+          <button type="button" onClick={handleExportAll} className="btn-secondary">
+            <Download className="h-4 w-4" />
+            {t('exportExcel')}
+          </button>
+        </div>
       </div>
+
+      {/* #12 Duplicate Challan & Weighbridge Slip Warnings */}
+      {dupSlipFlags.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+          <div className="flex items-center gap-1.5 font-bold">
+            <AlertTriangle className="h-4 w-4 text-amber-600" />
+            Duplicate Challan / Weighbridge Slips Detected ({dupSlipFlags.length})
+          </div>
+          {dupSlipFlags.slice(0, 4).map((f) => (
+            <div key={`${f.kind}_${f.key}`} className="text-[11px]">
+              • <b>{f.key}</b> — {f.detail}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Top quick control strip */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -793,6 +946,12 @@ export function PlantScreen() {
             </div>
           ) : (
           <form onSubmit={handleSaveHmp} className="card grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="col-span-2 flex items-center justify-between sm:col-span-4">
+              <span className="text-xs font-bold text-slate-700">Hot Mix Plant Daily Log (No JMF)</span>
+              <button type="button" onClick={copyLastHmpOpen} className="btn-secondary !py-1 !text-[11px]">
+                <Copy className="h-3.5 w-3.5" /> Same Open Drums as Yesterday
+              </button>
+            </div>
             <input type="date" value={hDate} onChange={(e) => setHDate(e.target.value)} required className="input-field" />
             <select value={hProject} onChange={(e) => setHProject(e.target.value)} required className="input-field">
               <option value="">Project *</option>
@@ -913,6 +1072,19 @@ export function PlantScreen() {
           </div>
         </div>
       )}
+
+      <BulkEntryGridModal
+        open={bulkMode !== null}
+        title={bulkMode === 'procurement' ? 'Bulk Weighbridge / Procurement Slips' : 'Bulk Dispatch Trips Grid'}
+        columns={bulkMode === 'procurement' ? bulkProcCols : bulkDispatchCols}
+        defaultRow={(): Record<string, string> =>
+          bulkMode === 'procurement'
+            ? { date: todayISO(), partyId: '', materialId: '', challanNo: '', vehicle: '', gross: '', tare: '', qty: '', rate: '' }
+            : { date: todayISO(), vehicle: '', mixType: 'BM', outTime: '08:00', lengthM: '', weightKg: '', dieselL: '' }
+        }
+        onSave={handleBulkSave}
+        onClose={() => setBulkMode(null)}
+      />
     </div>
   );
 }

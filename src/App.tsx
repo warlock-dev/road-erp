@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { I18nProvider } from './lib/i18n';
 import { Layout, type RouteKey } from './components/Layout';
@@ -30,8 +30,12 @@ function ScreenLoader() {
 }
 
 function AppShell() {
-  const { authUser, profile, authLoading, authError, configured, signOut, refreshProfile } = useApp();
+  const { authUser, profile, authLoading, authError, configured, signOut, refreshProfile, setActiveRoute } = useApp();
   const [route, setRoute] = useState<RouteKey>('home');
+
+  useEffect(() => {
+    setActiveRoute(route);
+  }, [route, setActiveRoute]);
 
   if (!configured) {
     return <LoginScreen />;

@@ -2815,4 +2815,201 @@ export async function saveExtraClaim(
   await batch.commit();
 }
 
+// =========================================================================
+// #17 INLINE RECORD HISTORY, TRASH & RESTORE (ON-DEMAND READS — ₹0 STARTUP)
+// =========================================================================
+
+export async function fetchDocAuditHistory(docId: string): Promise<AuditLogEntry[]> {
+  const firestore = requireDb();
+  const q = query(
+    collection(firestore, 'auditLogs'),
+    where('docId', '==', docId),
+    limit(40)
+  );
+  const snap = await getDocs(q);
+  const items = snap.docs.map((d) => ({ ...(d.data() as AuditLogEntry), id: d.id }));
+  return items.sort((a, b) => {
+    const ta = typeof a.at === 'string' ? a.at : (a.at as { toDate?: () => Date })?.toDate?.()?.toISOString?.() || '';
+    const tb = typeof b.at === 'string' ? b.at : (b.at as { toDate?: () => Date })?.toDate?.()?.toISOString?.() || '';
+    return tb.localeCompare(ta);
+  });
+}
+
+export type TrashCollectionKey =
+  | 'cashEntries'
+  | 'partyLedger'
+  | 'subcontractEntries'
+  | 'machineLogs'
+  | 'fuelPurchases'
+  | 'procurements';
+
+export async function fetchDeletedDocs(
+  colKey: TrashCollectionKey
+): Promise<Array<Record<string, unknown> & { id: string }>> {
+  const firestore = requireDb();
+  const q = query(
+    collection(firestore, colKey),
+    where('deleted', '==', true),
+    limit(100)
+  );
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+}
+
+export async function restoreSoftDeletedDoc(
+  actor: UserProfile,
+  colKey: TrashCollectionKey,
+  docId: string,
+  reason = 'Restored from Trash / Undo'
+): Promise<void> {
+  const firestore = requireDb();
+  const ref = doc(firestore, colKey, docId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Record no longer exists.');
+  const data = snap.data() as Record<string, unknown>;
+  if (data.deleted !== true) return; // already active
+
+  const batch = writeBatch(firestore);
+  batch.set(ref, { deleted: false, deletedReason: '', updatedAt: serverTimestamp() }, { merge: true });
+
+  if (colKey === 'cashEntries') {
+    const ce = data as unknown as CashEntry;
+    const inflow = isCashInflow(ce.entryType);
+    const applyDelta = inflow ? ce.amountPaise : -ce.amountPaise;
+    batch.set(
+      doc(firestore, 'summaryBalances', `holder_${ce.holderId}`),
+      {
+        id: `holder_${ce.holderId}`,
+        entityType: 'holder',
+        entityId: ce.holderId,
+        balancePaise: increment(applyDelta),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    if (ce.projectId && ce.costBucket !== 'misc_demand') {
+      const dayId = `${ce.projectId}_${ce.date}`;
+      const dailyPatch: Record<string, unknown> = {
+        id: dayId,
+        projectId: ce.projectId,
+        date: ce.date,
+        fy: ce.fy,
+        cashSpentPaise: increment(inflow ? 0 : ce.amountPaise),
+        cashTopupPaise: increment(inflow ? ce.amountPaise : 0),
+        entryCount: increment(1),
+        updatedAt: serverTimestamp(),
+      };
+      if (!inflow && ce.costBucket !== 'transfer') {
+        dailyPatch[`${ce.costBucket}Paise`] = increment(ce.amountPaise);
+      }
+      batch.set(doc(firestore, 'summaryDaily', dayId), dailyPatch, { merge: true });
+    }
+    if (ce.entryType === 'handover_out' && ce.counterpartHolderId) {
+      batch.set(
+        doc(firestore, 'cashEntries', `${ce.id}_in`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryBalances', `holder_${ce.counterpartHolderId}`),
+        {
+          id: `holder_${ce.counterpartHolderId}`,
+          entityType: 'holder',
+          entityId: ce.counterpartHolderId,
+          balancePaise: increment(ce.amountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    if (ce.partyId && !ce.linkedRef) {
+      const partyDelta = inflow ? 0 : -ce.amountPaise;
+      batch.set(
+        doc(firestore, 'partyLedger', `pl_ce_${ce.id}`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      if (partyDelta !== 0) {
+        batch.set(
+          doc(firestore, 'summaryBalances', `party_${ce.partyId}`),
+          {
+            id: `party_${ce.partyId}`,
+            entityType: 'party',
+            entityId: ce.partyId,
+            balancePaise: increment(partyDelta),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    }
+  } else if (colKey === 'fuelPurchases') {
+    const fp = data as unknown as FuelPurchase;
+    batch.set(
+      doc(firestore, 'summaryBalances', `tank_${fp.projectId}`),
+      {
+        id: `tank_${fp.projectId}`,
+        entityType: 'tank',
+        entityId: fp.projectId,
+        balancePaise: increment(fp.qtyMl),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    if (fp.paymentType === 'credit' && fp.pumpPartyId) {
+      batch.set(
+        doc(firestore, 'partyLedger', `pl_fp_${fp.id}`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryBalances', `party_${fp.pumpPartyId}`),
+        {
+          id: `party_${fp.pumpPartyId}`,
+          entityType: 'party',
+          entityId: fp.pumpPartyId,
+          balancePaise: increment(fp.amountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } else if (fp.paidFromHolderId) {
+      batch.set(
+        doc(firestore, 'cashEntries', `ce_fp_${fp.id}`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryBalances', `holder_${fp.paidFromHolderId}`),
+        {
+          id: `holder_${fp.paidFromHolderId}`,
+          entityType: 'holder',
+          entityId: fp.paidFromHolderId,
+          balancePaise: increment(-fp.amountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } else if (colKey === 'machineLogs') {
+    const ml = data as unknown as MachineLog;
+    if (ml.dieselMl > 0) {
+      batch.set(
+        doc(firestore, 'summaryBalances', `tank_${ml.projectId}`),
+        {
+          id: `tank_${ml.projectId}`,
+          entityType: 'tank',
+          entityId: ml.projectId,
+          balancePaise: increment(-ml.dieselMl),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  appendAudit(batch, actor, 'restore', colKey, docId, { deleted: true }, { deleted: false }, reason);
+  await batch.commit();
+}
+
 export type { Project, Party, Material, Asset, CashHolder, AliasEntry, SummaryDaily, SummaryBalance };

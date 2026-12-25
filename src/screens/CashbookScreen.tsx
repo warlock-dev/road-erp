@@ -31,9 +31,13 @@ import {
   saveCashClose,
   saveCashEntry,
   softDeleteCashEntry,
+  restoreSoftDeletedDoc,
 } from '../lib/firestoreService';
 import { findCrossProjectDuplicatePayment } from '../lib/intelligenceUtils';
 import { exportToExcel, exportToPDF } from '../lib/excel';
+import { Clock } from 'lucide-react';
+import { RecordHistoryModal } from '../components/RecordHistoryModal';
+import { UndoToast } from '../components/UndoToast';
 
 const LAST_DEFAULTS_KEY = 'road_erp_cashbook_defaults';
 
@@ -116,6 +120,8 @@ export function CashbookScreen() {
   const [formError, setFormError] = useState('');
   const [toastAlerts, setToastAlerts] = useState<string[]>([]);
   const [toastOk, setToastOk] = useState('');
+  const [historyDoc, setHistoryDoc] = useState<{ id: string; label: string } | null>(null);
+  const [undoEntry, setUndoEntry] = useState<CashEntry | null>(null);
 
   // Filters
   const [filterHolder, setFilterHolder] = useState('');
@@ -368,8 +374,7 @@ export function CashbookScreen() {
     if (reason === null) return;
     try {
       await softDeleteCashEntry(profile, entry, settings, reason || 'Deleted by user');
-      setToastOk('Entry removed (logged in Audit Log).');
-      setTimeout(() => setToastOk(''), 4000);
+      setUndoEntry(entry);
     } catch (err) {
       window.alert(err instanceof Error ? err.message : 'Delete failed');
     }
@@ -981,6 +986,16 @@ export function CashbookScreen() {
                         <td className="no-print whitespace-nowrap px-3 py-2.5 text-right">
                           {!locked ? (
                             <div className="inline-flex gap-1">
+                              {(profile?.role === 'owner' || profile?.role === 'accountant') && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryDoc({ id: e.id, label: `${formatDDMMYYYY(e.date)} · ${e.particular}` })}
+                                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-900"
+                                  title="Edit history"
+                                >
+                                  <Clock className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEdit(e)}
@@ -1011,6 +1026,21 @@ export function CashbookScreen() {
           </div>
         )}
       </div>
+
+      <RecordHistoryModal
+        docId={historyDoc?.id ?? null}
+        label={historyDoc?.label}
+        onClose={() => setHistoryDoc(null)}
+      />
+      <UndoToast
+        message={undoEntry ? `Deleted ${formatINR(undoEntry.amountPaise)} (${undoEntry.particular.slice(0, 30)})` : null}
+        onUndo={async () => {
+          if (profile && undoEntry) {
+            await restoreSoftDeletedDoc(profile, 'cashEntries', undoEntry.id, 'Undo delete within 10s');
+          }
+        }}
+        onDismiss={() => setUndoEntry(null)}
+      />
     </div>
   );
 }

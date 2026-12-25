@@ -367,7 +367,7 @@ export interface AuditLogEntry {
   at?: unknown;
   byUid: string;
   byName: string;
-  action: 'create' | 'update' | 'delete' | 'lock' | 'import' | 'opening_balance';
+  action: 'create' | 'update' | 'delete' | 'restore' | 'lock' | 'import' | 'opening_balance';
   collection: string;
   docId: string;
   before: Record<string, unknown> | null;

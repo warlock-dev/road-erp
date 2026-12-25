@@ -8,6 +8,8 @@ import {
   Users,
   History,
   LogOut,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
@@ -22,14 +24,17 @@ import {
 } from '../lib/schema';
 import {
   fetchAllDataForBackup,
+  fetchDeletedDocs,
   resolveAlert,
+  restoreSoftDeletedDoc,
   saveCompanySettings,
   subscribeCollection,
   updateUserByOwner,
+  type TrashCollectionKey,
 } from '../lib/firestoreService';
 import { downloadJson, exportToExcel } from '../lib/excel';
 
-type SettingsTab = 'alerts' | 'company' | 'users' | 'audit' | 'backup';
+type SettingsTab = 'alerts' | 'company' | 'users' | 'audit' | 'trash' | 'backup';
 
 export function SettingsScreen() {
   const { profile, settings, projects, cashHolders, alerts, signOut } = useApp();
@@ -58,9 +63,29 @@ export function SettingsScreen() {
     setMiscVis(settings.miscDemandVisibility);
   }, [settings]);
 
-  // Users & audit subscriptions (only for allowed roles)
+  // Users, audit & trash subscriptions (on-demand only — zero startup reads!)
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [trashCol, setTrashCol] = useState<TrashCollectionKey>('cashEntries');
+  const [trashItems, setTrashItems] = useState<Array<Record<string, unknown> & { id: string }>>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
+
+  const loadTrash = async (col: TrashCollectionKey) => {
+    setTrashLoading(true);
+    try {
+      setTrashItems(await fetchDeletedDocs(col));
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Could not load trash');
+    } finally {
+      setTrashLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'trash' && isOwner) {
+      loadTrash(trashCol);
+    }
+  }, [tab, trashCol, isOwner]);
 
   useEffect(() => {
     if (tab === 'users' && isOwner) {
@@ -158,6 +183,7 @@ export function SettingsScreen() {
           { key: 'company', label: 'Company & Lock', icon: <Lock className="h-3.5 w-3.5" />, show: isOwner },
           { key: 'users', label: 'Users & Roles', icon: <Users className="h-3.5 w-3.5" />, show: isOwner },
           { key: 'audit', label: 'Audit Log', icon: <History className="h-3.5 w-3.5" />, show: isOwnerOrAcc },
+          { key: 'trash', label: 'Deleted / Trash', icon: <Trash2 className="h-3.5 w-3.5" />, show: isOwner },
           { key: 'backup', label: 'Backup', icon: <Download className="h-3.5 w-3.5" />, show: isOwnerOrAcc },
         ]
           .filter((x) => x.show)
@@ -350,6 +376,61 @@ export function SettingsScreen() {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* OWNER-ONLY DELETED / TRASH RESTORE (#17) */}
+      {tab === 'trash' && isOwner && (
+        <div className="space-y-3">
+          <div className="card flex flex-wrap items-center gap-2 p-3">
+            <select
+              value={trashCol}
+              onChange={(e) => setTrashCol(e.target.value as TrashCollectionKey)}
+              className="input-field w-56 text-xs"
+            >
+              <option value="cashEntries">Cash Entries</option>
+              <option value="partyLedger">Party Ledger</option>
+              <option value="subcontractEntries">Subcontract Entries</option>
+              <option value="machineLogs">Machine Logs</option>
+              <option value="fuelPurchases">Fuel Purchases</option>
+              <option value="procurements">Procurements</option>
+            </select>
+            <button type="button" onClick={() => loadTrash(trashCol)} className="btn-secondary text-xs">
+              Refresh
+            </button>
+          </div>
+          <div className="card divide-y divide-slate-100 p-0 text-xs">
+            {trashLoading ? (
+              <div className="p-6 text-center text-slate-400">Loading deleted records...</div>
+            ) : trashItems.length === 0 ? (
+              <div className="p-6 text-center text-slate-400">No soft-deleted records in {trashCol}.</div>
+            ) : (
+              trashItems.map((it) => (
+                <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">
+                      {String(it.date || '')} · {String(it.particular || it.note || it.assetName || it.materialName || it.entryType || it.id)}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      ID: {it.id} {it.deletedReason ? `· Reason: ${String(it.deletedReason)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!profile) return;
+                      await restoreSoftDeletedDoc(profile, trashCol, it.id, 'Restored by Owner from Trash');
+                      flash(`Restored ${it.id}`);
+                      loadTrash(trashCol);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Restore
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 

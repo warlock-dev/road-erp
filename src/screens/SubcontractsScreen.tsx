@@ -8,7 +8,10 @@ import {
   TrendingUp,
   Package,
   Trash2,
+  Clock,
 } from 'lucide-react';
+import { RecordHistoryModal } from '../components/RecordHistoryModal';
+import { UndoToast } from '../components/UndoToast';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, toPaise, parseStrictRupeeInput } from '../lib/money';
@@ -36,6 +39,7 @@ import {
   saveSubcontract,
   saveSubcontractEntry,
   softDeleteSubcontractEntry,
+  restoreSoftDeletedDoc,
 } from '../lib/firestoreService';
 import { exportToExcel, exportToPDF } from '../lib/excel';
 
@@ -57,6 +61,8 @@ export function SubcontractsScreen() {
   const [showNewWo, setShowNewWo] = useState(false);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [historyDoc, setHistoryDoc] = useState<{ id: string; label: string } | null>(null);
+  const [undoScEntry, setUndoScEntry] = useState<SubcontractEntry | null>(null);
 
   const canCreateWo = profile?.role === 'owner' || profile?.role === 'accountant';
   const canLogEntry =
@@ -573,19 +579,32 @@ export function SubcontractsScreen() {
                       {x.amountPaise ? formatINR(x.amountPaise) : '—'}
                     </td>
                     {canLogEntry && (
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (!profile) return;
-                            const r = window.prompt('Reason for delete:');
-                            if (r === null) return;
-                            await softDeleteSubcontractEntry(profile, settings, x, r || 'Deleted');
-                          }}
-                          className="rounded p-1 text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                      <td className="whitespace-nowrap px-3 py-2 text-right">
+                        <div className="inline-flex gap-1">
+                          {(profile?.role === 'owner' || profile?.role === 'accountant') && (
+                            <button
+                              type="button"
+                              onClick={() => setHistoryDoc({ id: x.id, label: `${formatDDMMYYYY(x.date)} · ${x.entryType}` })}
+                              className="rounded p-1 text-slate-400 hover:text-slate-800"
+                              title="Edit history"
+                            >
+                              <Clock className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!profile) return;
+                              const r = window.prompt('Reason for delete:');
+                              if (r === null) return;
+                              await softDeleteSubcontractEntry(profile, settings, x, r || 'Deleted');
+                              setUndoScEntry(x);
+                            }}
+                            className="rounded p-1 text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -594,6 +613,20 @@ export function SubcontractsScreen() {
             </table>
           </div>
         </div>
+        <RecordHistoryModal
+          docId={historyDoc?.id ?? null}
+          label={historyDoc?.label}
+          onClose={() => setHistoryDoc(null)}
+        />
+        <UndoToast
+          message={undoScEntry ? `Deleted ${undoScEntry.entryType} entry` : null}
+          onUndo={async () => {
+            if (profile && undoScEntry) {
+              await restoreSoftDeletedDoc(profile, 'subcontractEntries', undoScEntry.id, 'Undo delete within 10s');
+            }
+          }}
+          onDismiss={() => setUndoScEntry(null)}
+        />
       </div>
     );
   }

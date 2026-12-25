@@ -79,7 +79,7 @@ export function AttendanceScreen() {
     setDrafts(next);
   }, [date, projectId, ownPeople.length, existingForDay.size]);
 
-  const copyFromPreviousDay = () => {
+  const copyFromPreviousDay = (forceAllPresent = false) => {
     const next: Record<string, DraftRow> = { ...drafts };
     for (const p of ownPeople) {
       const prev = attendance.find(
@@ -87,7 +87,7 @@ export function AttendanceScreen() {
       );
       if (prev) {
         next[p.id] = {
-          status: prev.status,
+          status: forceAllPresent ? 'P' : prev.status,
           wageInput: prev.wageRatePaise > 0 ? String(fromPaise(prev.wageRatePaise)) : '',
           khorakiInput: prev.khorakiPaise > 0 ? String(fromPaise(prev.khorakiPaise)) : '',
           workTag: prev.workTag || '',
@@ -95,8 +95,12 @@ export function AttendanceScreen() {
       }
     }
     setDrafts(next);
-    setMsg('Copied defaults from last recorded day (edit khoraki if changed today).');
-    setTimeout(() => setMsg(''), 3000);
+    setMsg(
+      forceAllPresent
+        ? 'Cloned yesterday\'s roster as Present (P) — just mark absentees & tweak khoraki!'
+        : 'Copied defaults from last recorded day (edit khoraki if changed today).'
+    );
+    setTimeout(() => setMsg(''), 3500);
   };
 
   const setRow = (personId: string, patch: Partial<DraftRow>) => {
@@ -245,10 +249,16 @@ export function AttendanceScreen() {
             {t('exportExcel')}
           </button>
           {canEdit && (
-            <button type="button" onClick={copyFromPreviousDay} className="btn-secondary">
-              <Copy className="h-4 w-4" />
-              Copy Last Day
-            </button>
+            <>
+              <button type="button" onClick={() => copyFromPreviousDay(true)} className="btn-primary">
+                <Copy className="h-4 w-4" />
+                Same as Yesterday (All P)
+              </button>
+              <button type="button" onClick={() => copyFromPreviousDay(false)} className="btn-secondary">
+                <Copy className="h-4 w-4" />
+                Copy Last Day
+              </button>
+            </>
           )}
         </div>
       </div>
