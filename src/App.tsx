@@ -1,23 +1,33 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { I18nProvider } from './lib/i18n';
 import { Layout, type RouteKey } from './components/Layout';
 import { LoginScreen } from './screens/LoginScreen';
-import { HomeScreen } from './screens/HomeScreen';
-import { CashbookScreen } from './screens/CashbookScreen';
-import { LedgersScreen } from './screens/LedgersScreen';
-import { SubcontractsScreen } from './screens/SubcontractsScreen';
-import { AttendanceScreen } from './screens/AttendanceScreen';
-import { PaymentRunScreen } from './screens/PaymentRunScreen';
-import { FleetScreen } from './screens/FleetScreen';
-import { PlantScreen } from './screens/PlantScreen';
-import { OperationsScreen } from './screens/OperationsScreen';
-import { DashboardsScreen } from './screens/DashboardsScreen';
-import { OpeningBalancesScreen } from './screens/OpeningBalancesScreen';
-import { MastersScreen } from './screens/MastersScreen';
-import { ImportScreen } from './screens/ImportScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
 import { Clock, LogOut, RefreshCw } from 'lucide-react';
+
+// Tier 2.1: Route-level code splitting so mobile 2G/3G loads stay fast!
+const HomeScreen = lazy(() => import('./screens/HomeScreen').then((m) => ({ default: m.HomeScreen })));
+const CashbookScreen = lazy(() => import('./screens/CashbookScreen').then((m) => ({ default: m.CashbookScreen })));
+const LedgersScreen = lazy(() => import('./screens/LedgersScreen').then((m) => ({ default: m.LedgersScreen })));
+const SubcontractsScreen = lazy(() => import('./screens/SubcontractsScreen').then((m) => ({ default: m.SubcontractsScreen })));
+const AttendanceScreen = lazy(() => import('./screens/AttendanceScreen').then((m) => ({ default: m.AttendanceScreen })));
+const PaymentRunScreen = lazy(() => import('./screens/PaymentRunScreen').then((m) => ({ default: m.PaymentRunScreen })));
+const FleetScreen = lazy(() => import('./screens/FleetScreen').then((m) => ({ default: m.FleetScreen })));
+const PlantScreen = lazy(() => import('./screens/PlantScreen').then((m) => ({ default: m.PlantScreen })));
+const OperationsScreen = lazy(() => import('./screens/OperationsScreen').then((m) => ({ default: m.OperationsScreen })));
+const DashboardsScreen = lazy(() => import('./screens/DashboardsScreen').then((m) => ({ default: m.DashboardsScreen })));
+const OpeningBalancesScreen = lazy(() => import('./screens/OpeningBalancesScreen').then((m) => ({ default: m.OpeningBalancesScreen })));
+const MastersScreen = lazy(() => import('./screens/MastersScreen').then((m) => ({ default: m.MastersScreen })));
+const ImportScreen = lazy(() => import('./screens/ImportScreen').then((m) => ({ default: m.ImportScreen })));
+const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
+
+function ScreenLoader() {
+  return (
+    <div className="flex min-h-[240px] items-center justify-center text-sm font-medium text-slate-400">
+      Loading screen...
+    </div>
+  );
+}
 
 function AppShell() {
   const { authUser, profile, authLoading, authError, configured, signOut, refreshProfile } = useApp();
@@ -89,20 +99,22 @@ function AppShell() {
 
   return (
     <Layout route={route} setRoute={setRoute}>
-      {route === 'home' && <HomeScreen setRoute={setRoute} />}
-      {route === 'cashbook' && <CashbookScreen />}
-      {route === 'subcontracts' && <SubcontractsScreen />}
-      {route === 'attendance' && <AttendanceScreen />}
-      {route === 'paymentRun' && <PaymentRunScreen />}
-      {route === 'fleet' && <FleetScreen />}
-      {route === 'plant' && <PlantScreen />}
-      {route === 'operations' && <OperationsScreen />}
-      {route === 'dashboards' && <DashboardsScreen setRoute={setRoute} />}
-      {route === 'ledgers' && <LedgersScreen />}
-      {route === 'opening' && <OpeningBalancesScreen />}
-      {route === 'masters' && <MastersScreen />}
-      {route === 'import' && <ImportScreen />}
-      {route === 'settings' && <SettingsScreen />}
+      <Suspense fallback={<ScreenLoader />}>
+        {route === 'home' && <HomeScreen setRoute={setRoute} />}
+        {route === 'cashbook' && <CashbookScreen />}
+        {route === 'subcontracts' && <SubcontractsScreen />}
+        {route === 'attendance' && <AttendanceScreen />}
+        {route === 'paymentRun' && <PaymentRunScreen />}
+        {route === 'fleet' && <FleetScreen />}
+        {route === 'plant' && <PlantScreen />}
+        {route === 'operations' && <OperationsScreen />}
+        {route === 'dashboards' && <DashboardsScreen setRoute={setRoute} />}
+        {route === 'ledgers' && <LedgersScreen />}
+        {route === 'opening' && <OpeningBalancesScreen />}
+        {route === 'masters' && <MastersScreen />}
+        {route === 'import' && <ImportScreen />}
+        {route === 'settings' && <SettingsScreen />}
+      </Suspense>
     </Layout>
   );
 }

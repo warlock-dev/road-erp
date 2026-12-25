@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { ArrowLeft, Download, FileText, Plus, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Plus, AlertTriangle, MessageCircle } from 'lucide-react';
+import { buildWhatsAppShareUrl, formatPartyStatementWhatsApp } from '../lib/intelligenceUtils';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, parseStrictRupeeInput } from '../lib/money';
@@ -191,6 +192,24 @@ export function LedgersScreen() {
               <FileText className="h-4 w-4" />
               {t('exportPdf')}
             </button>
+            <a
+              href={buildWhatsAppShareUrl(
+                formatPartyStatementWhatsApp({
+                  companyName: settings.companyName,
+                  partyName: selectedParty.name,
+                  dateISO: todayISO(),
+                  balancePaise: bal,
+                  recentLines: drillRows,
+                }),
+                selectedParty.phone
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+            >
+              <MessageCircle className="h-4 w-4" />
+              WhatsApp
+            </a>
             {canPostManual && (
               <button type="button" onClick={() => setShowAdd(!showAdd)} className="btn-primary">
                 <Plus className="h-4 w-4" />

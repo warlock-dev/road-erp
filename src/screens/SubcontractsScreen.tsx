@@ -113,7 +113,7 @@ export function SubcontractsScreen() {
     const earnedPaise = measurements.reduce((s, e) => s + (e.amountPaise || 0), 0);
 
     // Paid/advance entries tied to this subcontractor party (excluding subcontract opening docs so we never double-count!)
-    // Also filter by projectId strictly (never lump unassigned payments into every work order)
+    // If a payment is tagged with a specific subcontractId, attribute it strictly to that work order!
     const paidPaise = partyLedger
       .filter(
         (l) =>
@@ -122,7 +122,8 @@ export function SubcontractsScreen() {
           l.direction === 'paid_or_adv' &&
           l.sourceType !== 'subcontract' &&
           l.sourceType !== 'opening' &&
-          l.projectId === sc.projectId
+          l.projectId === sc.projectId &&
+          (!l.subcontractId || l.subcontractId === sc.id)
       )
       .reduce((s, l) => s + l.amountPaise, 0);
 

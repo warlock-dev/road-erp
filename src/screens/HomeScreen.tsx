@@ -9,7 +9,9 @@ import {
   Scale,
   Upload,
   Database,
+  MessageCircle,
 } from 'lucide-react';
+import { buildWhatsAppShareUrl, formatDailySummaryWhatsApp } from '../lib/intelligenceUtils';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR } from '../lib/money';
@@ -22,10 +24,14 @@ import { downloadJson, exportToExcel } from '../lib/excel';
 export function HomeScreen({ setRoute }: { setRoute: (r: RouteKey) => void }) {
   const {
     profile,
+    settings,
     projects,
     parties,
     cashHolders,
     cashEntries,
+    attendance,
+    fuelPurchases,
+    machineLogs,
     alerts,
     selectedProjectId,
     getHolderBalancePaise,
@@ -88,7 +94,7 @@ export function HomeScreen({ setRoute }: { setRoute: (r: RouteKey) => void }) {
             All 6 Phases Complete — Cashbook, Subcontracts, Attendance, Fleet, Plant/HMP, DPR, Billing &amp; Dashboards
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setRoute('cashbook')}
@@ -97,6 +103,41 @@ export function HomeScreen({ setRoute }: { setRoute: (r: RouteKey) => void }) {
             <Plus className="h-4 w-4" />
             {t('newCashEntry')}
           </button>
+          <a
+            href={buildWhatsAppShareUrl(
+              formatDailySummaryWhatsApp({
+                companyName: settings.companyName,
+                dateISO: today,
+                projectLabel: selectedProjectId
+                  ? projects.find((p) => p.id === selectedProjectId)?.name || 'Project'
+                  : 'All Projects',
+                todaySpentPaise,
+                cashInHandPaise: totalCashInHand,
+                tankStockL:
+                  (fuelPurchases
+                    .filter((f) => !f.deleted && (!selectedProjectId || f.projectId === selectedProjectId))
+                    .reduce((s, f) => s + f.qtyMl, 0) -
+                    machineLogs
+                      .filter((l) => !l.deleted && (!selectedProjectId || l.projectId === selectedProjectId))
+                      .reduce((s, l) => s + l.dieselMl, 0)) /
+                  1000,
+                presentCount: attendance.filter(
+                  (a) =>
+                    !a.deleted &&
+                    a.date === today &&
+                    a.dayUnits > 0 &&
+                    (!selectedProjectId || a.projectId === selectedProjectId)
+                ).length,
+                openAlerts: openAlerts.length,
+              })
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+          >
+            <MessageCircle className="h-4 w-4" />
+            Daily WA
+          </a>
           {(profile?.role === 'owner' || profile?.role === 'accountant') && (
             <button
               type="button"

@@ -609,6 +609,52 @@ function makeRaBill(
   };
 }
 
+function makeCashClose(
+  id: string,
+  createdBy: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    date: '2025-05-10',
+    fy: '2025-26',
+    holderId: 'holder-site-1',
+    holderName: 'Munshi Site Cash',
+    expectedPaise: 500000,
+    actualCountedPaise: 495000,
+    variancePaise: -5000,
+    note: 'Short by Rs 50; will recheck bills',
+    createdBy,
+    deleted: false,
+    clientCreatedAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    ...overrides,
+  };
+}
+
+function makeExtraClaim(
+  id: string,
+  createdBy: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    date: '2025-05-10',
+    projectId: 'proj-assigned',
+    description: 'Extra PCC apron near culvert ch 420m',
+    askedBy: 'JE PWD Gupta Ji',
+    estAmountPaise: 4500000,
+    status: 'pending',
+    raBillNo: null,
+    remarks: 'Verbal instruction on site visit',
+    createdBy,
+    deleted: false,
+    clientCreatedAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    ...overrides,
+  };
+}
+
 describe('Road Construction ERP — Firestore Security Rules', () => {
   let testEnv: RulesTestEnvironment;
 
@@ -3530,6 +3576,261 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
+    });
+  });
+
+  describe('Tier 1 & Tier 3 — subcontractId, retentionReleaseDate, cashCloses & extraClaims', () => {
+    it('allows optional nullable subcontractId (<= 128 chars) on cashEntries and partyLedger', async () => {
+      await seedBaseState();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-sub-ok'),
+          makeCashEntry('ce-sub-ok', MUNSHI_UID, { subcontractId: 'sc-101' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-sub-null'),
+          makeCashEntry('ce-sub-null', MUNSHI_UID, { subcontractId: null }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-sub-long'),
+          makeCashEntry('ce-sub-long', MUNSHI_UID, { subcontractId: 'x'.repeat(129) }),
+        ),
+      );
+
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'partyLedger', 'pl-sub-ok'),
+          makePartyLedger('pl-sub-ok', MUNSHI_UID, { subcontractId: 'sc-101' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'partyLedger', 'pl-sub-null'),
+          makePartyLedger('pl-sub-null', MUNSHI_UID, { subcontractId: null }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'partyLedger', 'pl-sub-long'),
+          makePartyLedger('pl-sub-long', MUNSHI_UID, { subcontractId: 'x'.repeat(129) }),
+        ),
+      );
+    });
+
+    it('validates optional retentionReleaseDate on raBills', async () => {
+      await seedBaseState();
+      const accountantDb = testEnv.authenticatedContext(ACCOUNTANT_UID).firestore();
+
+      await assertSucceeds(
+        setDoc(
+          doc(accountantDb, 'raBills', 'ra-ret-ymd'),
+          makeRaBill('ra-ret-ymd', ACCOUNTANT_UID, { retentionReleaseDate: '2026-05-10' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(accountantDb, 'raBills', 'ra-ret-empty'),
+          makeRaBill('ra-ret-empty', ACCOUNTANT_UID, { retentionReleaseDate: '' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(accountantDb, 'raBills', 'ra-ret-null'),
+          makeRaBill('ra-ret-null', ACCOUNTANT_UID, { retentionReleaseDate: null }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(accountantDb, 'raBills', 'ra-ret-bad'),
+          makeRaBill('ra-ret-bad', ACCOUNTANT_UID, { retentionReleaseDate: '10-05-2026' }),
+        ),
+      );
+    });
+
+    it('enforces holder scoping, immutability, period lock, and soft-delete only on cashCloses', async () => {
+      await seedBaseState({ lockedUntilDate: '2025-03-31' });
+      const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+      const accountantDb = testEnv.authenticatedContext(ACCOUNTANT_UID).firestore();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+      const storeDb = testEnv.authenticatedContext(STORE_UID).firestore();
+
+      // Munshi can create, read, and update own holder close
+      await assertSucceeds(
+        setDoc(doc(munshiDb, 'cashCloses', 'cc-own'), makeCashClose('cc-own', MUNSHI_UID)),
+      );
+      await assertSucceeds(getDoc(doc(munshiDb, 'cashCloses', 'cc-own')));
+      await assertSucceeds(
+        updateDoc(doc(munshiDb, 'cashCloses', 'cc-own'), {
+          actualCountedPaise: 500000,
+          variancePaise: 0,
+          note: 'Recounted OK',
+          updatedAt: '2025-05-10T18:00:00.000Z',
+        }),
+      );
+
+      // Munshi cannot change immutable holderId or date
+      await assertFails(
+        updateDoc(doc(munshiDb, 'cashCloses', 'cc-own'), {
+          holderId: 'holder-other',
+          updatedAt: '2025-05-10T18:05:00.000Z',
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(munshiDb, 'cashCloses', 'cc-own'), {
+          date: '2025-05-11',
+          updatedAt: '2025-05-10T18:05:00.000Z',
+        }),
+      );
+
+      // Munshi cannot create/read/update close for another holder
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'cashCloses', 'cc-other'),
+          makeCashClose('cc-other', MUNSHI_UID, { holderId: 'holder-other' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(accountantDb, 'cashCloses', 'cc-other'),
+          makeCashClose('cc-other', ACCOUNTANT_UID, { holderId: 'holder-other' }),
+        ),
+      );
+      await assertFails(getDoc(doc(munshiDb, 'cashCloses', 'cc-other')));
+      await assertFails(
+        updateDoc(doc(munshiDb, 'cashCloses', 'cc-other'), {
+          note: 'Tamper',
+          updatedAt: '2025-05-10T18:05:00.000Z',
+        }),
+      );
+
+      // Store cannot read cashCloses
+      await assertFails(getDoc(doc(storeDb, 'cashCloses', 'cc-own')));
+
+      // Period lock blocks munshi & accountant, allows owner
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'cashCloses', 'cc-locked-m'),
+          makeCashClose('cc-locked-m', MUNSHI_UID, { date: '2025-03-31', fy: '2024-25' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(accountantDb, 'cashCloses', 'cc-locked-a'),
+          makeCashClose('cc-locked-a', ACCOUNTANT_UID, { date: '2025-03-31', fy: '2024-25' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(ownerDb, 'cashCloses', 'cc-locked-o'),
+          makeCashClose('cc-locked-o', OWNER_UID, { date: '2025-03-31', fy: '2024-25' }),
+        ),
+      );
+
+      // Bounds & hard delete denied
+      await assertFails(
+        setDoc(
+          doc(ownerDb, 'cashCloses', 'cc-overflow'),
+          makeCashClose('cc-overflow', OWNER_UID, { variancePaise: 1000000000001 }),
+        ),
+      );
+      await assertFails(deleteDoc(doc(ownerDb, 'cashCloses', 'cc-own')));
+    });
+
+    it('enforces project scoping, status enum, period lock, and soft-delete only on extraClaims', async () => {
+      await seedBaseState({ lockedUntilDate: '2025-03-31' });
+      const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+      const accountantDb = testEnv.authenticatedContext(ACCOUNTANT_UID).firestore();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+      const plantDb = testEnv.authenticatedContext(PLANT_UID).firestore();
+      const storeDb = testEnv.authenticatedContext(STORE_UID).firestore();
+
+      // Munshi can create, read, update within assigned project
+      await assertSucceeds(
+        setDoc(doc(munshiDb, 'extraClaims', 'ec-1'), makeExtraClaim('ec-1', MUNSHI_UID)),
+      );
+      await assertSucceeds(getDoc(doc(munshiDb, 'extraClaims', 'ec-1')));
+      await assertSucceeds(getDoc(doc(plantDb, 'extraClaims', 'ec-1')));
+      await assertSucceeds(getDoc(doc(storeDb, 'extraClaims', 'ec-1')));
+      await assertSucceeds(
+        updateDoc(doc(munshiDb, 'extraClaims', 'ec-1'), {
+          status: 'approved',
+          raBillNo: 'RA-04',
+          updatedAt: '2025-05-11T10:00:00.000Z',
+        }),
+      );
+
+      // Plant/store cannot create or update
+      await assertFails(
+        setDoc(doc(plantDb, 'extraClaims', 'ec-plant'), makeExtraClaim('ec-plant', PLANT_UID)),
+      );
+      await assertFails(
+        updateDoc(doc(storeDb, 'extraClaims', 'ec-1'), {
+          status: 'rejected',
+          updatedAt: '2025-05-11T10:05:00.000Z',
+        }),
+      );
+
+      // Munshi cannot create in unassigned project or reassign projectId out of scope
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'extraClaims', 'ec-other'),
+          makeExtraClaim('ec-other', MUNSHI_UID, { projectId: 'proj-other' }),
+        ),
+      );
+      await assertFails(
+        updateDoc(doc(munshiDb, 'extraClaims', 'ec-1'), {
+          projectId: 'proj-other',
+          updatedAt: '2025-05-11T10:10:00.000Z',
+        }),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(accountantDb, 'extraClaims', 'ec-other'),
+          makeExtraClaim('ec-other', ACCOUNTANT_UID, { projectId: 'proj-other' }),
+        ),
+      );
+      await assertFails(getDoc(doc(munshiDb, 'extraClaims', 'ec-other')));
+
+      // Status enum enforced
+      await assertFails(
+        setDoc(
+          doc(ownerDb, 'extraClaims', 'ec-bad-status'),
+          makeExtraClaim('ec-bad-status', OWNER_UID, { status: 'draft' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(ownerDb, 'extraClaims', 'ec-billed'),
+          makeExtraClaim('ec-billed', OWNER_UID, { status: 'billed', raBillNo: 'RA-05' }),
+        ),
+      );
+
+      // Period lock enforced for non-owners; hard delete denied
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'extraClaims', 'ec-locked-m'),
+          makeExtraClaim('ec-locked-m', MUNSHI_UID, { date: '2025-03-31' }),
+        ),
+      );
+      await assertFails(
+        updateDoc(doc(accountantDb, 'extraClaims', 'ec-1'), {
+          date: '2025-03-31',
+          updatedAt: '2025-05-11T10:15:00.000Z',
+        }),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(ownerDb, 'extraClaims', 'ec-locked-o'),
+          makeExtraClaim('ec-locked-o', OWNER_UID, { date: '2025-03-31' }),
+        ),
+      );
+      await assertFails(deleteDoc(doc(ownerDb, 'extraClaims', 'ec-1')));
     });
   });
 });

@@ -61,6 +61,7 @@ rules_version = '2';
 //   - projectId?: string | null (<= 128 chars)
 //   - siteId?: string | null (<= 128 chars)
 //   - partyId?: string | null (<= 128 chars)
+//   - subcontractId?: string | null (<= 128 chars)
 //   - counterpartHolderId?: string | null (<= 128 chars)
 //   - linkedRef?: string | null (<= 128 chars)
 //   - particular: string (required, 1..500 chars)
@@ -77,6 +78,7 @@ rules_version = '2';
 //   - fy: string (required, e.g. '2025-26')
 //   - partyId: string (required, 1..128 chars)
 //   - projectId?: string | null (<= 128 chars)
+//   - subcontractId?: string | null (<= 128 chars)
 //   - direction: 'earned_or_billed'|'paid_or_adv'
 //   - amountPaise: int (required, >= 0, <= 1e12)
 //   - sourceType: 'opening'|'cash_entry'|'manual_bill'|'manual_payment'|'import'|'attendance'|'subcontract'|'payment_run'|'fuel_purchase'|'machine_hire'|'procurement'|'rent_due' (immutable)
@@ -481,6 +483,41 @@ rules_version = '2';
 //   - netPaise: int (required, >= 0, <= 1e12)
 //   - receivedPaise: int (required, >= 0, <= 1e12)
 //   - receivedDate?: string | null ('YYYY-MM-DD')
+//   - retentionReleaseDate?: string | null ('' or 'YYYY-MM-DD')
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Tier 1 & Tier 3 Collections:
+//
+// Collection: cashCloses/{closeId}
+//   - id: string (required, immutable, == closeId)
+//   - date: string (required, immutable, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - holderId: string (required, immutable, 1..128 chars)
+//   - holderName?: string | null (<= 200 chars)
+//   - expectedPaise: int (required, -1e12..1e12)
+//   - actualCountedPaise: int (required, -1e12..1e12)
+//   - variancePaise: int (required, -1e12..1e12)
+//   - note?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: extraClaims/{claimId}
+//   - id: string (required, immutable, == claimId)
+//   - date: string (required, 'YYYY-MM-DD')
+//   - projectId: string (required, 1..128 chars)
+//   - description: string (required, 1..500 chars)
+//   - askedBy: string (required, 1..200 chars)
+//   - estAmountPaise?: int | null (0..1e12)
+//   - status: 'pending'|'approved'|'billed'|'rejected' (required)
+//   - raBillNo?: string | null (<= 80 chars)
 //   - remarks?: string | null (<= 500 chars)
 //   - createdBy: string (required, immutable, == request.auth.uid on create)
 //   - deleted: bool (required; false on create)
@@ -797,7 +834,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
                'id', 'date', 'fy', 'holderId', 'entryType', 'amountPaise',
                'mode', 'category', 'costBucket', 'projectId', 'siteId',
-               'partyId', 'counterpartHolderId', 'linkedRef', 'particular',
+               'partyId', 'subcontractId', 'counterpartHolderId', 'linkedRef', 'particular',
                'createdBy', 'deleted', 'deletedReason', 'importMeta',
                'clientCreatedAt', 'updatedAt'
              ]) &&
@@ -819,6 +856,7 @@ service cloud.firestore {
              isOptionalNullableString(data, 'projectId', 128) &&
              isOptionalNullableString(data, 'siteId', 128) &&
              isOptionalNullableString(data, 'partyId', 128) &&
+             isOptionalNullableString(data, 'subcontractId', 128) &&
              isOptionalNullableString(data, 'counterpartHolderId', 128) &&
              isOptionalNullableString(data, 'linkedRef', 128) &&
              isBoundedString(data.particular, 1, 500) &&
@@ -832,7 +870,7 @@ service cloud.firestore {
 
     function isValidPartyLedger(data, ledgerId) {
       return hasOnlyAllowedFields([
-               'id', 'date', 'fy', 'partyId', 'projectId', 'direction',
+               'id', 'date', 'fy', 'partyId', 'projectId', 'subcontractId', 'direction',
                'amountPaise', 'sourceType', 'sourceId', 'note',
                'createdBy', 'deleted', 'deletedReason', 'importMeta',
                'clientCreatedAt', 'updatedAt'
@@ -848,6 +886,7 @@ service cloud.firestore {
              isValidFy(data.fy) &&
              isBoundedString(data.partyId, 1, 128) &&
              isOptionalNullableString(data, 'projectId', 128) &&
+             isOptionalNullableString(data, 'subcontractId', 128) &&
              data.direction in ['earned_or_billed', 'paid_or_adv'] &&
              data.amountPaise is int && data.amountPaise >= 0 && data.amountPaise <= 1000000000000 &&
              data.sourceType in [
@@ -1592,7 +1631,7 @@ service cloud.firestore {
                'id', 'projectId', 'billNo', 'billDate', 'fy',
                'grossPaise', 'retentionPaise', 'tdsPaise', 'gstTdsPaise',
                'cessPaise', 'otherDedPaise', 'netPaise', 'receivedPaise',
-               'receivedDate', 'remarks', 'createdBy', 'deleted',
+               'receivedDate', 'retentionReleaseDate', 'remarks', 'createdBy', 'deleted',
                'deletedReason', 'clientCreatedAt', 'updatedAt'
              ]) &&
              hasRequiredFields([
@@ -1616,6 +1655,68 @@ service cloud.firestore {
              data.netPaise is int && data.netPaise >= 0 && data.netPaise <= 1000000000000 &&
              data.receivedPaise is int && data.receivedPaise >= 0 && data.receivedPaise <= 1000000000000 &&
              (!('receivedDate' in data) || data.receivedDate == null || isValidDateYmd(data.receivedDate)) &&
+             (!('retentionReleaseDate' in data) || data.retentionReleaseDate == null || data.retentionReleaseDate == '' || isValidDateYmd(data.retentionReleaseDate)) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    // ---------------------------------------------------------------
+    // Tier 1 & Tier 3 Domain Validators
+    // ---------------------------------------------------------------
+
+    function isValidCashClose(data, closeId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'holderId', 'holderName',
+               'expectedPaise', 'actualCountedPaise', 'variancePaise',
+               'note', 'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'holderId',
+               'expectedPaise', 'actualCountedPaise', 'variancePaise',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == closeId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.holderId, 1, 128) &&
+             isOptionalNullableString(data, 'holderName', 200) &&
+             data.expectedPaise is int && data.expectedPaise >= -1000000000000 && data.expectedPaise <= 1000000000000 &&
+             data.actualCountedPaise is int && data.actualCountedPaise >= -1000000000000 && data.actualCountedPaise <= 1000000000000 &&
+             data.variancePaise is int && data.variancePaise >= -1000000000000 && data.variancePaise <= 1000000000000 &&
+             isOptionalNullableString(data, 'note', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidExtraClaim(data, claimId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'projectId', 'description', 'askedBy',
+               'estAmountPaise', 'status', 'raBillNo', 'remarks',
+               'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'projectId', 'description', 'askedBy',
+               'status', 'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == claimId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isBoundedString(data.description, 1, 500) &&
+             isBoundedString(data.askedBy, 1, 200) &&
+             isOptionalNullableInt(data, 'estAmountPaise', 0, 1000000000000) &&
+             data.status in ['pending', 'approved', 'billed', 'rejected'] &&
+             isOptionalNullableString(data, 'raBillNo', 80) &&
              isOptionalNullableString(data, 'remarks', 500) &&
              isBoundedString(data.createdBy, 1, 128) &&
              data.deleted is bool &&
@@ -2405,7 +2506,77 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 26. Default deny everything else
+    // ---------------------------------------------------------------
+    // Tier 1 & Tier 3 Collections
+    // ---------------------------------------------------------------
+
+    // 26. cashCloses/{closeId} — Munshi End-of-Day actual cash vs expected cash
+    match /cashCloses/{closeId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() && munshiOwnsHolder(resource.data.holderId));
+
+      allow create: if isValidCashClose(request.resource.data, closeId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsHolder(request.resource.data.holderId))
+        );
+
+      allow update: if isValidCashClose(request.resource.data, closeId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'holderId', 'date']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsHolder(resource.data.holderId) &&
+           munshiOwnsHolder(request.resource.data.holderId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 27. extraClaims/{claimId} — Subcontract / Client Extra & Non-BOQ verbal change claims
+    match /extraClaims/{claimId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActivePlant() ||
+        isActiveStore() ||
+        (isActiveMunshi() && munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidExtraClaim(request.resource.data, claimId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidExtraClaim(request.resource.data, claimId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 28. Default deny everything else
     match /{document=**} {
       allow read, write: if false;
     }

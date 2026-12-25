@@ -24,11 +24,13 @@ import {
   type AttendanceRecord,
   type AuditLogEntry,
   type BoqItem,
+  type CashClose,
   type CashEntry,
   type CashHolder,
   type CompanySettings,
   type DispatchTrip,
   type DprEntry,
+  type ExtraClaim,
   type FuelPurchase,
   type HmpLog,
   type ImportBatch,
@@ -513,6 +515,7 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
       projectId: fullEntry.projectId,
       direction: 'paid_or_adv',
       amountPaise: fullEntry.amountPaise,
+      subcontractId: fullEntry.subcontractId,
       sourceType: 'cash_entry',
       sourceId: fullEntry.id,
       note: `${fullEntry.entryType.toUpperCase()} (${fullEntry.mode.toUpperCase()}): ${fullEntry.particular || fullEntry.category}`.slice(0, 500),
@@ -1237,6 +1240,8 @@ export async function fetchAllDataForBackup(includeAuditLogs: boolean): Promise<
     'rentContracts',
     'rentDues',
     'raBills',
+    'cashCloses',
+    'extraClaims',
     'alerts',
     'importBatches',
     'summaryDaily',
@@ -2743,6 +2748,70 @@ export async function saveRaBill(actor: UserProfile, settings: CompanySettings, 
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'raBills', bill.id), cleanUndefined({ ...bill, deleted: false, updatedAt: serverTimestamp() }), { merge: true });
   appendAudit(batch, actor, oldBill ? 'update' : 'create', 'raBills', bill.id, oldBill, bill);
+  await batch.commit();
+}
+
+// ---------------------------------------------------------------------------
+// Tier 1.3: Munshi "Actual Cash in Pocket" Daily Close
+// Tier 3.5: Extra / Non-BOQ Verbal Claim Capture
+// ---------------------------------------------------------------------------
+
+export async function saveCashClose(
+  actor: UserProfile,
+  settings: CompanySettings,
+  close: CashClose,
+  oldClose?: CashClose | null
+): Promise<void> {
+  const firestore = requireDb();
+  if (actor.role !== 'owner' && isDateLocked(close.date, settings.lockedUntilDate)) {
+    throw new Error(`Date ${close.date} is inside the locked period.`);
+  }
+  const batch = writeBatch(firestore);
+  batch.set(
+    doc(firestore, 'cashCloses', close.id),
+    cleanUndefined({ ...close, deleted: false, updatedAt: serverTimestamp() }),
+    { merge: true }
+  );
+  if (close.variancePaise !== 0) {
+    const alertId = newClientId('alr');
+    batch.set(
+      doc(firestore, 'alerts', alertId),
+      cleanUndefined({
+        id: alertId,
+        date: close.date,
+        severity: close.variancePaise < 0 ? 'critical' : 'warning',
+        type: 'neg_cash',
+        entityType: 'cashCloses',
+        entityId: close.id,
+        message: `Daily cash count mismatch (${close.holderName || close.holderId}): expected ${formatINR(close.expectedPaise)} vs counted ${formatINR(close.actualCountedPaise)} (diff ${formatINR(close.variancePaise)})`,
+        resolved: false,
+        createdBy: actor.uid,
+        createdAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+  appendAudit(batch, actor, oldClose ? 'update' : 'create', 'cashCloses', close.id, oldClose ?? null, close);
+  await batch.commit();
+}
+
+export async function saveExtraClaim(
+  actor: UserProfile,
+  settings: CompanySettings,
+  claim: ExtraClaim,
+  oldClaim?: ExtraClaim | null
+): Promise<void> {
+  const firestore = requireDb();
+  if (actor.role !== 'owner' && isDateLocked(claim.date, settings.lockedUntilDate)) {
+    throw new Error(`Date ${claim.date} is inside the locked period.`);
+  }
+  const batch = writeBatch(firestore);
+  batch.set(
+    doc(firestore, 'extraClaims', claim.id),
+    cleanUndefined({ ...claim, deleted: false, updatedAt: serverTimestamp() }),
+    { merge: true }
+  );
+  appendAudit(batch, actor, oldClaim ? 'update' : 'create', 'extraClaims', claim.id, oldClaim ?? null, claim);
   await batch.commit();
 }
 

@@ -18,6 +18,8 @@ import type {
   BoqItem,
   BoqItemType,
   DprEntry,
+  ExtraClaim,
+  ExtraClaimStatus,
   RaBill,
   RentContract,
   RentDue,
@@ -33,13 +35,14 @@ import { fromQtyScaled, toQtyScaled } from '../lib/subcontractUtils';
 import {
   saveBoqItem,
   saveDprEntry,
+  saveExtraClaim,
   saveRaBill,
   saveRentContract,
   saveRentDue,
 } from '../lib/firestoreService';
 import { exportToExcel, exportToPDF } from '../lib/excel';
 
-type OpsTab = 'dpr' | 'billing' | 'boq' | 'rent';
+type OpsTab = 'dpr' | 'billing' | 'claims' | 'boq' | 'rent';
 
 export function OperationsScreen() {
   const {
@@ -52,6 +55,7 @@ export function OperationsScreen() {
     rentContracts,
     rentDues,
     raBills,
+    extraClaims,
     selectedProjectId,
   } = useApp();
   const { t } = useI18n();
@@ -109,12 +113,21 @@ export function OperationsScreen() {
   const [raCess, setRaCess] = useState('');
   const [raOther, setRaOther] = useState('');
   const [raRec, setRaRec] = useState('');
+  const [raRetDate, setRaRetDate] = useState('');
+
+  // Tier 3.5: Extra / Non-BOQ verbal claim capture (3 core fields!)
+  const [clDate, setClDate] = useState(todayISO());
+  const [clProj, setClProj] = useState(selectedProjectId || projects[0]?.id || '');
+  const [clDesc, setClDesc] = useState('');
+  const [clAskedBy, setClAskedBy] = useState('');
+  const [clEst, setClEst] = useState('');
 
   const filtDpr = dprEntries.filter((d) => !d.deleted && (!selectedProjectId || d.projectId === selectedProjectId));
   const filtBoq = boqItems.filter((b) => !b.deleted && (!selectedProjectId || b.projectId === selectedProjectId));
   const filtRentC = rentContracts.filter((r) => !r.deleted && (!selectedProjectId || r.projectId === selectedProjectId));
   const filtRentD = rentDues.filter((r) => !r.deleted && (!selectedProjectId || r.projectId === selectedProjectId));
   const filtRa = raBills.filter((r) => !r.deleted && (!selectedProjectId || r.projectId === selectedProjectId));
+  const filtClaims = extraClaims.filter((c) => !c.deleted && (!selectedProjectId || c.projectId === selectedProjectId));
 
   const cumDprLengthM = useMemo(
     () => mmToMetres(filtDpr.reduce((s, d) => s + d.lengthMm, 0)),
@@ -286,6 +299,7 @@ export function OperationsScreen() {
         otherDedPaise: other,
         netPaise: net,
         receivedPaise: rec,
+        retentionReleaseDate: raRetDate || undefined,
         createdBy: profile.uid,
         deleted: false,
         clientCreatedAt: new Date().toISOString(),
@@ -299,7 +313,37 @@ export function OperationsScreen() {
       setRaCess('');
       setRaOther('');
       setRaRec('');
+      setRaRetDate('');
       flash(`RA Bill saved! Net: ${formatINR(net)}, Pending: ${formatINR(calcRaPendingPaise(net, rec))}`);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !clProj || !clDesc.trim() || !clAskedBy.trim()) return;
+    setBusy(true);
+    try {
+      const claim: ExtraClaim = {
+        id: newClientId('clm'),
+        date: clDate,
+        projectId: clProj,
+        description: clDesc.trim().slice(0, 500),
+        askedBy: clAskedBy.trim().slice(0, 200),
+        estAmountPaise: clEst.trim() ? Math.max(0, toPaise(clEst)) : undefined,
+        status: 'pending',
+        createdBy: profile.uid,
+        deleted: false,
+        clientCreatedAt: new Date().toISOString(),
+      };
+      await saveExtraClaim(profile, settings, claim);
+      setClDesc('');
+      setClAskedBy('');
+      setClEst('');
+      flash('Extra / non-BOQ claim captured for final RA bill variation.');
     } catch (err) {
       window.alert(err instanceof Error ? err.message : 'Save failed');
     } finally {
@@ -378,6 +422,7 @@ export function OperationsScreen() {
         {[
           { key: 'dpr', label: 'Daily Progress (DPR)', icon: <ClipboardCheck className="h-4 w-4" />, show: true },
           { key: 'billing', label: 'RA Billing', icon: <Receipt className="h-4 w-4" />, show: isOwnerOrAcc },
+          { key: 'claims', label: `Extra Claims (${filtClaims.length})`, icon: <Plus className="h-4 w-4" />, show: true },
           { key: 'boq', label: 'BOQ (Optional)', icon: <FileSpreadsheet className="h-4 w-4" />, show: true },
           { key: 'rent', label: 'Rent & Overheads', icon: <Building2 className="h-4 w-4" />, show: isOwnerOrAcc },
         ]
@@ -467,7 +512,11 @@ export function OperationsScreen() {
             <input value={raCess} onChange={(e) => setRaCess(e.target.value)} inputMode="decimal" placeholder="Labour Cess (₹)" className="input-field" />
             <input value={raOther} onChange={(e) => setRaOther(e.target.value)} inputMode="decimal" placeholder="Other Ded (₹)" className="input-field" />
             <input value={raRec} onChange={(e) => setRaRec(e.target.value)} inputMode="decimal" placeholder="Received (₹)" className="input-field" />
-            <div className="col-span-2 flex items-center justify-between sm:col-span-5">
+            <div>
+              <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">Retention Release Date (opt)</label>
+              <input type="date" value={raRetDate} onChange={(e) => setRaRetDate(e.target.value)} className="input-field" />
+            </div>
+            <div className="col-span-2 flex items-center justify-between sm:col-span-4">
               <div className="text-xs font-bold text-slate-700">
                 Net Certified: {formatINR(raLiveNet)} | Pending: {formatINR(calcRaPendingPaise(raLiveNet, toPaise(raRec)))}
               </div>
@@ -521,6 +570,65 @@ export function OperationsScreen() {
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* EXTRA / NON-BOQ CLAIMS TAB (Tier 3.5) */}
+      {tab === 'claims' && (
+        <div className="space-y-4">
+          <form onSubmit={handleSaveClaim} className="card grid grid-cols-1 gap-2.5 sm:grid-cols-5">
+            <div className="text-xs text-slate-600 sm:col-span-5">
+              Quick 3-field capture for verbal extra / non-BOQ work requested at site so nothing is lost before the final RA bill.
+            </div>
+            <select value={clProj} onChange={(e) => setClProj(e.target.value)} required className="input-field">
+              <option value="">Project *</option>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <input type="date" value={clDate} onChange={(e) => setClDate(e.target.value)} required className="input-field" />
+            <input value={clDesc} onChange={(e) => setClDesc(e.target.value)} required placeholder="Extra work done *" className="input-field sm:col-span-2" />
+            <input value={clAskedBy} onChange={(e) => setClAskedBy(e.target.value)} required placeholder="Who asked? (e.g. JE / SDO) *" className="input-field" />
+            <input value={clEst} onChange={(e) => setClEst(e.target.value)} inputMode="decimal" placeholder="Est. Amount ₹ (opt)" className="input-field" />
+            <button type="submit" disabled={busy} className="btn-primary sm:col-span-4">
+              <Plus className="h-4 w-4" />
+              Save Extra Claim
+            </button>
+          </form>
+
+          <div className="card divide-y divide-slate-100 p-0 text-xs">
+            {filtClaims.length === 0 ? (
+              <div className="p-6 text-center text-slate-400">No extra/non-BOQ claims logged yet.</div>
+            ) : (
+              filtClaims.map((c) => (
+                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                  <div>
+                    <div className="font-semibold text-slate-900">{c.description}</div>
+                    <div className="text-slate-500">
+                      {formatDDMMYYYY(c.date)} · Asked by: <b>{c.askedBy}</b>
+                      {c.estAmountPaise ? ` · Est: ${formatINR(c.estAmountPaise)}` : ''}
+                    </div>
+                  </div>
+                  {isOwnerOrAcc ? (
+                    <select
+                      value={c.status}
+                      onChange={(e) =>
+                        saveExtraClaim(profile!, settings, { ...c, status: e.target.value as ExtraClaimStatus }, c).catch((err) =>
+                          window.alert(err instanceof Error ? err.message : 'Update failed')
+                        )
+                      }
+                      className="input-field w-28 py-1 text-xs"
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="approved">Approved</option>
+                      <option value="billed">Billed</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  ) : (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 font-semibold uppercase text-slate-600">{c.status}</span>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

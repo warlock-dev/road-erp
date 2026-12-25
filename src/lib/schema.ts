@@ -282,6 +282,7 @@ export interface CashEntry {
   projectId?: string;
   siteId?: string;
   partyId?: string;
+  subcontractId?: string;
   counterpartHolderId?: string;
   linkedRef?: string;
   particular: string;
@@ -314,6 +315,7 @@ export interface PartyLedgerEntry {
   fy: string;
   partyId: string;
   projectId?: string;
+  subcontractId?: string;
   direction: LedgerDirection;
   amountPaise: number; // integer >= 0
   sourceType: LedgerSourceType;
@@ -856,6 +858,47 @@ export interface RaBill {
   netPaise: number;
   receivedPaise: number;
   receivedDate?: string;
+  retentionReleaseDate?: string; // optional DLP / retention release date (YYYY-MM-DD)
+  remarks?: string;
+  createdBy: string;
+  deleted: boolean;
+  deletedReason?: string;
+  clientCreatedAt: string;
+  updatedAt?: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Tier 1 & Tier 3: Daily Cash Close & Extra/Non-BOQ Verbal Claims
+// ---------------------------------------------------------------------------
+
+export interface CashClose {
+  id: string;
+  date: string;
+  fy: string;
+  holderId: string;
+  holderName?: string;
+  expectedPaise: number;
+  actualCountedPaise: number;
+  variancePaise: number; // actual - expected (negative = cash short!)
+  note?: string;
+  createdBy: string;
+  deleted: boolean;
+  deletedReason?: string;
+  clientCreatedAt: string;
+  updatedAt?: unknown;
+}
+
+export type ExtraClaimStatus = 'pending' | 'approved' | 'billed' | 'rejected';
+
+export interface ExtraClaim {
+  id: string;
+  date: string;
+  projectId: string;
+  description: string;
+  askedBy: string;
+  estAmountPaise?: number;
+  status: ExtraClaimStatus;
+  raBillNo?: string;
   remarks?: string;
   createdBy: string;
   deleted: boolean;

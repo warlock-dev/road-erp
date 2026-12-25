@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
-import { Printer, Download, FileText, CheckCircle2, Save } from 'lucide-react';
+import { Printer, Download, FileText, CheckCircle2, Save, MessageCircle } from 'lucide-react';
+import { buildWhatsAppShareUrl, formatPaymentSlipWhatsApp } from '../lib/intelligenceUtils';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, toPaise } from '../lib/money';
@@ -310,7 +311,30 @@ export function PaymentRunScreen() {
                       </select>
                     </td>
                     <td className={`px-3 py-2.5 text-right font-bold ${l.carryForwardPaise < 0 ? 'text-rose-600' : 'text-orange-700'}`}>
-                      {formatINR(l.carryForwardPaise)}
+                      <div>{formatINR(l.carryForwardPaise)}</div>
+                      <a
+                        href={buildWhatsAppShareUrl(
+                          formatPaymentSlipWhatsApp({
+                            companyName: settings.companyName,
+                            weekLabel: `${formatDDMMYYYY(fromDate)} to ${formatDDMMYYYY(toDate)}`,
+                            partyName: l.partyName,
+                            oldDuePaise: l.oldDuePaise,
+                            weekEarnedPaise: l.weekEarnedPaise,
+                            weekAdvPaise: l.weekAdvPaise,
+                            payablePaise: l.payablePaise,
+                            paidPaise: l.paidPaise,
+                            mode: l.mode,
+                            carryForwardPaise: l.carryForwardPaise,
+                          }),
+                          parties.find((p) => p.id === l.partyId)?.phone
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="no-print mt-1 inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <MessageCircle className="h-3 w-3" />
+                        WA Slip
+                      </a>
                     </td>
                   </tr>
                 ))}

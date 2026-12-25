@@ -14,11 +14,13 @@ import {
   type Asset,
   type AttendanceRecord,
   type BoqItem,
+  type CashClose,
   type CashEntry,
   type CashHolder,
   type CompanySettings,
   type DispatchTrip,
   type DprEntry,
+  type ExtraClaim,
   type FuelPurchase,
   type HmpLog,
   type Lang,
@@ -74,6 +76,8 @@ interface AppContextValue {
   rentContracts: RentContract[];
   rentDues: RentDue[];
   raBills: RaBill[];
+  cashCloses: CashClose[];
+  extraClaims: ExtraClaim[];
   summaryBalances: SummaryBalance[];
   summaryDaily: SummaryDaily[];
   selectedProjectId: string; // "" = All Projects
@@ -126,6 +130,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rentContracts, setRentContracts] = useState<RentContract[]>([]);
   const [rentDues, setRentDues] = useState<RentDue[]>([]);
   const [raBills, setRaBills] = useState<RaBill[]>([]);
+  const [cashCloses, setCashCloses] = useState<CashClose[]>([]);
+  const [extraClaims, setExtraClaims] = useState<ExtraClaim[]>([]);
   const [summaryBalances, setSummaryBalances] = useState<SummaryBalance[]>([]);
   const [summaryDaily, setSummaryDaily] = useState<SummaryDaily[]>([]);
 
@@ -165,6 +171,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRentContracts([]);
     setRentDues([]);
     setRaBills([]);
+    setCashCloses([]);
+    setExtraClaims([]);
     setSummaryBalances([]);
     setSummaryDaily([]);
     setSelectedProjectId('');
@@ -554,6 +562,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ),
           ]
         : []),
+      ...(profile.role === 'owner' || profile.role === 'accountant' || (isMunshi && Boolean(profile.cashHolderId))
+        ? [
+            subscribeCollection<CashClose>(
+              'cashCloses',
+              (items, p, c) => {
+                setCashCloses(items);
+                markMeta('cashCloses', p, c);
+              },
+              {
+                whereClauses: isMunshi && profile.cashHolderId
+                  ? [{ field: 'holderId', op: '==', value: profile.cashHolderId }]
+                  : [],
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 200,
+                onError: onSubErr('cashCloses'),
+              }
+            ),
+          ]
+        : []),
+      ...(canSubProjScoped
+        ? [
+            subscribeCollection<ExtraClaim>(
+              'extraClaims',
+              (items, p, c) => {
+                setExtraClaims(items);
+                markMeta('extraClaims', p, c);
+              },
+              {
+                whereClauses: munshiProjWhere,
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 300,
+                onError: onSubErr('extraClaims'),
+              }
+            ),
+          ]
+        : []),
     ];
 
     return () => {
@@ -643,6 +689,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         rentContracts,
         rentDues,
         raBills,
+        cashCloses,
+        extraClaims,
         summaryBalances,
         summaryDaily,
         selectedProjectId,

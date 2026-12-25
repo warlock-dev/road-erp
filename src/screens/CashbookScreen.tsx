@@ -27,10 +27,28 @@ import {
   type CostBucket,
   type PaymentMode,
 } from '../lib/schema';
-import { saveCashEntry, softDeleteCashEntry } from '../lib/firestoreService';
+import {
+  saveCashClose,
+  saveCashEntry,
+  softDeleteCashEntry,
+} from '../lib/firestoreService';
+import { findCrossProjectDuplicatePayment } from '../lib/intelligenceUtils';
 import { exportToExcel, exportToPDF } from '../lib/excel';
 
 const LAST_DEFAULTS_KEY = 'road_erp_cashbook_defaults';
+
+const QUICK_CHIPS: Array<{
+  label: string;
+  entryType: CashEntryType;
+  costBucket: CostBucket;
+  particular: string;
+}> = [
+  { label: 'Tea / Nashta', entryType: 'expense', costBucket: 'overhead', particular: 'Tea / Nashta' },
+  { label: 'Diesel', entryType: 'expense', costBucket: 'diesel', particular: 'Diesel' },
+  { label: 'Cement Unloading', entryType: 'expense', costBucket: 'material', particular: 'Cement unloading' },
+  { label: 'Water Tanker', entryType: 'expense', costBucket: 'material', particular: 'Water tanker trip' },
+  { label: 'Khoraki', entryType: 'expense', costBucket: 'labour', particular: 'Daily khoraki' },
+];
 
 export function CashbookScreen() {
   const {
@@ -40,6 +58,8 @@ export function CashbookScreen() {
     parties,
     cashHolders,
     cashEntries,
+    subcontracts,
+    cashCloses,
     selectedProjectId,
     getHolderBalancePaise,
     getPartyBalancePaise,
@@ -78,9 +98,19 @@ export function CashbookScreen() {
   );
   const [costBucket, setCostBucket] = useState<CostBucket>('material');
   const [partyId, setPartyId] = useState<string>('');
+  const [subcontractId, setSubcontractId] = useState<string>('');
   const [counterpartHolderId, setCounterpartHolderId] = useState<string>('');
   const [particular, setParticular] = useState<string>('');
   const [editReason, setEditReason] = useState<string>('');
+
+  // Tier 1.3: Munshi "Actual Cash in Pocket" Daily Close
+  const [showCashClose, setShowCashClose] = useState(false);
+  const [closeHolderId, setCloseHolderId] = useState(
+    profile?.cashHolderId || cashHolders[0]?.id || ''
+  );
+  const [closeActualInput, setCloseActualInput] = useState('');
+  const [closeNote, setCloseNote] = useState('');
+  const [closingBusy, setClosingBusy] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
@@ -142,6 +172,7 @@ export function CashbookScreen() {
     setProjectId(selectedProjectId || savedDefaults.projectId || projects[0]?.id || '');
     setCostBucket('material');
     setPartyId('');
+    setSubcontractId('');
     setCounterpartHolderId('');
     setParticular('');
     setEditReason('');
@@ -160,6 +191,7 @@ export function CashbookScreen() {
     setProjectId(entry.projectId || '');
     setCostBucket(entry.costBucket);
     setPartyId(entry.partyId || '');
+    setSubcontractId(entry.subcontractId || '');
     setCounterpartHolderId(entry.counterpartHolderId || '');
     setParticular(entry.particular || '');
     setEditReason('');
@@ -179,6 +211,76 @@ export function CashbookScreen() {
       return;
     }
     setStep(2);
+  };
+
+  // Tier 1.5: Live Cross-Project Duplicate Payment Guard (±2 days, same party & amount)
+  const crossProjDup = useMemo(() => {
+    const parsed = parseStrictRupeeInput(amountInput);
+    if (!parsed.valid || parsed.paise <= 0 || !partyId || isCashInflow(entryType)) return undefined;
+    return findCrossProjectDuplicatePayment(cashEntries, {
+      date,
+      partyId,
+      amountPaise: parsed.paise,
+      excludeId: editing?.id,
+    });
+  }, [amountInput, partyId, date, entryType, cashEntries, editing?.id]);
+
+  const applyQuickChip = (chip: (typeof QUICK_CHIPS)[number]) => {
+    setEditing(null);
+    setEntryType(chip.entryType);
+    setCostBucket(chip.costBucket);
+    setParticular(chip.particular);
+    setMode(savedDefaults.mode || 'cash');
+    setHolderId(profile?.cashHolderId || savedDefaults.holderId || cashHolders[0]?.id || '');
+    setDate(todayISO());
+    setProjectId(selectedProjectId || savedDefaults.projectId || projects[0]?.id || '');
+    setStep(1);
+    setFormError('');
+    setShowForm(true);
+  };
+
+  const handleSaveCashClose = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !closeHolderId) return;
+    const parsed = parseStrictRupeeInput(closeActualInput);
+    if (!parsed.valid) {
+      window.alert('Enter actual cash counted in pocket.');
+      return;
+    }
+    const expected = getHolderBalancePaise(closeHolderId);
+    const holder = cashHolders.find((h) => h.id === closeHolderId);
+    setClosingBusy(true);
+    try {
+      const today = todayISO();
+      await saveCashClose(profile, settings, {
+        id: `cc_${closeHolderId}_${today}`,
+        date: today,
+        fy: today.slice(5, 7) >= '04' ? `${today.slice(0, 4)}-${String(Number(today.slice(2, 4)) + 1).padStart(2, '0')}` : `${Number(today.slice(0, 4)) - 1}-${today.slice(2, 4)}`,
+        holderId: closeHolderId,
+        holderName: holder?.name,
+        expectedPaise: expected,
+        actualCountedPaise: parsed.paise,
+        variancePaise: parsed.paise - expected,
+        note: closeNote.trim() || undefined,
+        createdBy: profile.uid,
+        deleted: false,
+        clientCreatedAt: new Date().toISOString(),
+      });
+      const diff = parsed.paise - expected;
+      setShowCashClose(false);
+      setCloseActualInput('');
+      setCloseNote('');
+      setToastOk(
+        diff === 0
+          ? `Cash Close OK! Pocket matches book (${formatINR(expected)}).`
+          : `Cash Close saved with variance ${formatINR(diff)} — alert raised.`
+      );
+      setTimeout(() => setToastOk(''), 5000);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Cash close failed');
+    } finally {
+      setClosingBusy(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -227,6 +329,7 @@ export function CashbookScreen() {
           costBucket: effectiveBucket,
           projectId: projectId || undefined,
           partyId: partyId || undefined,
+          subcontractId: subcontractId || undefined,
           counterpartHolderId: entryType === 'handover_out' ? counterpartHolderId : undefined,
           particular: particular.trim() || t(entryType),
         },
@@ -331,13 +434,91 @@ export function CashbookScreen() {
             {t('exportPdf')}
           </button>
           {canWrite && (
-            <button type="button" onClick={openNew} className="btn-primary">
-              <Plus className="h-4 w-4" />
-              {t('newCashEntry')}
-            </button>
+            <>
+              <button type="button" onClick={() => setShowCashClose(!showCashClose)} className="btn-secondary">
+                Daily Cash Close
+              </button>
+              <button type="button" onClick={openNew} className="btn-primary">
+                <Plus className="h-4 w-4" />
+                {t('newCashEntry')}
+              </button>
+            </>
           )}
         </div>
       </div>
+
+      {/* Tier 1.4: 5-Second Quick-Entry Chips for Munshi */}
+      {canWrite && (
+        <div className="no-print flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-slate-500">Quick:</span>
+          {QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => applyQuickChip(chip)}
+              className="rounded-full border border-orange-200 bg-orange-50 px-3 py-1 text-xs font-semibold text-orange-800 transition hover:bg-orange-100"
+            >
+              + {chip.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Tier 1.3: Munshi "Actual Cash in Pocket" Daily Close */}
+      {showCashClose && (
+        <form onSubmit={handleSaveCashClose} className="card space-y-3 border-emerald-300 bg-emerald-50/40">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900">End-of-Day Cash Count (Actual Cash in Pocket)</h2>
+            <button type="button" onClick={() => setShowCashClose(false)} className="text-xs text-slate-500">
+              {t('cancel')}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+            <select
+              value={closeHolderId}
+              onChange={(e) => setCloseHolderId(e.target.value)}
+              required
+              className="input-field"
+            >
+              <option value="">Select Holder...</option>
+              {cashHolders.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name} (Book: {formatINR(getHolderBalancePaise(h.id))})
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              inputMode="decimal"
+              required
+              value={closeActualInput}
+              onChange={(e) => setCloseActualInput(e.target.value)}
+              placeholder="Actual counted ₹ *"
+              className="input-field font-bold"
+            />
+            <input
+              type="text"
+              value={closeNote}
+              onChange={(e) => setCloseNote(e.target.value)}
+              placeholder="Reason if mismatch"
+              className="input-field"
+            />
+            <button type="submit" disabled={closingBusy} className="btn-primary">
+              {closingBusy ? 'Saving...' : 'Save Close'}
+            </button>
+          </div>
+          {cashCloses.length > 0 && (
+            <div className="text-[11px] text-slate-600">
+              Last close: {formatDDMMYYYY(cashCloses[0].date)} — {cashCloses[0].holderName}: Expected{' '}
+              <b>{formatINR(cashCloses[0].expectedPaise)}</b> vs Counted{' '}
+              <b>{formatINR(cashCloses[0].actualCountedPaise)}</b> (Diff:{' '}
+              <b className={cashCloses[0].variancePaise !== 0 ? 'text-rose-600' : 'text-emerald-700'}>
+                {formatINR(cashCloses[0].variancePaise)}
+              </b>)
+            </div>
+          )}
+        </form>
+      )}
 
       {toastOk && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">
@@ -557,22 +738,60 @@ export function CashbookScreen() {
                 </div>
 
                 {entryType !== 'handover_out' && !isCashInflow(entryType) && (
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      3. {t('party')} ({t('optional')} — auto-posts to ledger)
-                    </label>
-                    <select
-                      value={partyId}
-                      onChange={(e) => setPartyId(e.target.value)}
-                      className="input-lg"
-                    >
-                      <option value="">{t('none')}</option>
-                      {parties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({t(p.type)})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        3. {t('party')} ({t('optional')} — auto-posts to ledger)
+                      </label>
+                      <select
+                        value={partyId}
+                        onChange={(e) => {
+                          setPartyId(e.target.value);
+                          setSubcontractId('');
+                        }}
+                        className="input-lg"
+                      >
+                        <option value="">{t('none')}</option>
+                        {parties.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({t(p.type)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {partyId && subcontracts.some((sc) => sc.partyId === partyId) && (
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          Work Order ({t('optional')} — exact job link)
+                        </label>
+                        <select
+                          value={subcontractId}
+                          onChange={(e) => setSubcontractId(e.target.value)}
+                          className="input-lg"
+                        >
+                          <option value="">General / All jobs</option>
+                          {subcontracts
+                            .filter((sc) => sc.partyId === partyId)
+                            .map((sc) => (
+                              <option key={sc.id} value={sc.id}>
+                                {sc.description}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {crossProjDup && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      <b>Possible Cross-Project Duplicate!</b> Same party &amp; {formatINR(crossProjDup.amountPaise)} already paid on{' '}
+                      <b>{formatDDMMYYYY(crossProjDup.date)}</b> (
+                      {projects.find((p) => p.id === crossProjDup.projectId)?.name || 'Another project'} — {crossProjDup.particular}).
+                      You can still save if this is genuine.
+                    </span>
                   </div>
                 )}
 

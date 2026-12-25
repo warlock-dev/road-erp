@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Home,
   Wallet,
@@ -21,6 +21,7 @@ import {
   Flame,
   ClipboardCheck,
   TrendingUp,
+  Download,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
@@ -64,6 +65,23 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
     switchLang,
   } = useApp();
   const { lang, t } = useI18n();
+
+  // Tier 2.4: native PWA install prompt banner
+  const [installEvent, setInstallEvent] = useState<(Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null>(null);
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallEvent(e as Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> });
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  const handleInstall = async () => {
+    if (!installEvent) return;
+    await installEvent.prompt();
+    setInstallEvent(null);
+  };
 
   const openAlertsCount = alerts.filter((a) => !a.resolved).length;
   const role = profile?.role;
@@ -254,6 +272,18 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
                   </>
                 )}
               </div>
+
+              {installEvent && (
+                <button
+                  type="button"
+                  onClick={handleInstall}
+                  className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm hover:bg-orange-700"
+                >
+                  <Download className="h-3 w-3" />
+                  <span className="hidden sm:inline">Install App</span>
+                  <span className="sm:hidden">Install</span>
+                </button>
+              )}
 
               <button
                 type="button"

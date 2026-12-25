@@ -6,7 +6,15 @@ import {
   Flame,
   Truck,
   Download,
+  Clock,
+  ShieldAlert,
 } from 'lucide-react';
+import {
+  compute30DayCashFlow,
+  computeRaAgingAndRetention,
+  findIdleHiredMachines,
+  findStuckTransfers,
+} from '../lib/intelligenceUtils';
 import { useApp } from '../context/AppContext';
 import { formatINR, fromPaise } from '../lib/money';
 import { todayISO } from '../lib/dates';
@@ -29,6 +37,7 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
     settings,
     projects,
     parties,
+    assets,
     cashHolders,
     cashEntries,
     subcontracts,
@@ -37,11 +46,13 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
     fuelPurchases,
     machineLogs,
     procurements,
+    siteTransfers,
     hmpLogs,
     dispatchTrips,
     dprEntries,
     boqItems,
     raBills,
+    rentContracts,
     rentDues,
     alerts,
     getHolderBalancePaise,
@@ -191,6 +202,38 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
   const totalFleetDieselMl = machineLogs.filter((l) => !l.deleted).reduce((s, l) => s + l.dieselMl, 0);
   const totalOpenAlerts = alerts.filter((a) => !a.resolved).length;
 
+  // Tier 3.2: 30-Day Cash-Flow Forecast & RA Aging + Retention Release
+  const today = todayISO();
+  const raAging = useMemo(() => computeRaAgingAndRetention(raBills, today), [raBills, today]);
+  const activeMonthlyRentPaise = useMemo(
+    () => rentContracts.filter((r) => !r.deleted && r.active).reduce((s, r) => s + r.monthlyRentPaise, 0),
+    [rentContracts]
+  );
+  const cashFlow30d = useMemo(
+    () =>
+      compute30DayCashFlow({
+        currentCashPaise: totalCashWithHolders,
+        partyPayablesPaise: totalWeOwe,
+        activeMonthlyRentPaise,
+        pendingReceivable0to30Paise: raAging.bucket0to30Paise,
+        upcomingRetentionPaise: raAging.upcomingRetentionPaise,
+      }),
+    [totalCashWithHolders, totalWeOwe, activeMonthlyRentPaise, raAging]
+  );
+
+  // Tier 3.3: Idle / Breakdown Hire-Burn Alert
+  const idleHired = useMemo(() => findIdleHiredMachines(assets, machineLogs), [assets, machineLogs]);
+
+  // Tier 3.4: Stuck Inter-Site Transfers (> 3 days) & Shrinkage Watchlist
+  const stuckTransfers = useMemo(() => findStuckTransfers(siteTransfers, today, 3), [siteTransfers, today]);
+  const shrinkageAlerts = useMemo(
+    () =>
+      alerts.filter(
+        (a) => !a.resolved && (a.type === 'neg_stock' || a.type === 'bitumen_gap' || a.type === 'cement_fiori_gap')
+      ),
+    [alerts]
+  );
+
   const handleExport = () => {
     exportToExcel(`owner-profitability-${todayISO()}.xlsx`, [
       {
@@ -277,6 +320,78 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
           </div>
           <div className="text-[11px] text-slate-400">Click to review &amp; resolve</div>
         </button>
+      </div>
+
+      {/* Tier 3.2 / 3.3 / 3.4: Executive Intelligence Strip */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        {/* 30-Day Cash Flow & RA Aging */}
+        <div className={`card space-y-2 ${cashFlow30d.netGapPaise < 0 ? 'border-rose-300 bg-rose-50/40' : ''}`}>
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+            <Clock className="h-4 w-4 text-orange-600" />
+            30-Day Cash-Flow &amp; RA Aging
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+            <div className="rounded-lg bg-white p-1.5">
+              <div className="text-slate-400">0–30d</div>
+              <div className="font-bold">{formatINR(raAging.bucket0to30Paise)}</div>
+            </div>
+            <div className="rounded-lg bg-white p-1.5">
+              <div className="text-slate-400">31–60d</div>
+              <div className="font-bold text-amber-700">{formatINR(raAging.bucket31to60Paise)}</div>
+            </div>
+            <div className="rounded-lg bg-white p-1.5">
+              <div className="text-slate-400">60+d</div>
+              <div className="font-bold text-rose-700">{formatINR(raAging.bucket60PlusPaise)}</div>
+            </div>
+          </div>
+          <div className="text-[11px] text-slate-600">
+            Retention releasing soon: <b>{formatINR(raAging.upcomingRetentionPaise)}</b> ({raAging.upcomingRetentionCount} bill(s))<br />
+            Monthly rent due: <b>{formatINR(activeMonthlyRentPaise)}</b><br />
+            Projected 30d gap:{' '}
+            <b className={cashFlow30d.netGapPaise < 0 ? 'text-rose-700' : 'text-emerald-700'}>
+              {formatINR(cashFlow30d.netGapPaise)}
+            </b>
+          </div>
+        </div>
+
+        {/* Idle / Breakdown Hire-Burn Alert */}
+        <div className={`card space-y-2 ${idleHired.length > 0 ? 'border-amber-300 bg-amber-50/40' : ''}`}>
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+            <Truck className="h-4 w-4 text-amber-600" />
+            Idle / Breakdown Hire-Burn ({idleHired.length})
+          </div>
+          {idleHired.length === 0 ? (
+            <div className="text-xs text-slate-500">No hired machines idle ≥2 days.</div>
+          ) : (
+            <div className="space-y-1 text-[11px]">
+              {idleHired.slice(0, 4).map((m) => (
+                <div key={m.assetId} className="flex items-center justify-between rounded-lg bg-white px-2 py-1.5">
+                  <span>
+                    <b>{m.assetName}</b> ({m.assetCode}) · {m.idleDays}d {m.lastStatus}
+                  </span>
+                  <span className="font-bold text-amber-800">{formatINR(m.hireCostAccruedPaise)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Stuck Transfers & Shrinkage Watchlist */}
+        <div className={`card space-y-2 ${stuckTransfers.length + shrinkageAlerts.length > 0 ? 'border-rose-300 bg-rose-50/40' : ''}`}>
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+            <ShieldAlert className="h-4 w-4 text-rose-600" />
+            In-Transit &amp; Shrinkage Watchlist
+          </div>
+          <div className="text-[11px] text-slate-600">
+            Transfers stuck &gt;3 days: <b className={stuckTransfers.length > 0 ? 'text-rose-700' : ''}>{stuckTransfers.length}</b><br />
+            Open stock / bitumen gaps: <b className={shrinkageAlerts.length > 0 ? 'text-rose-700' : ''}>{shrinkageAlerts.length}</b>
+          </div>
+          {stuckTransfers.slice(0, 3).map((tr) => (
+            <div key={tr.id} className="rounded-lg bg-white px-2 py-1 text-[11px]">
+              <b>{tr.itemName}</b> — {tr.daysInTransit}d in transit ({tr.fromSiteName} → {tr.toSiteName})
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* All Projects Side-by-Side */}
