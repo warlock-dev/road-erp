@@ -91,9 +91,11 @@ export function parseExcelDate(
     return { iso: null, raw: '', flagged: true, flagReason: 'Missing date' };
   }
 
-  // Excel serial number (1900 date system, offset 25569 from Unix epoch)
+  // Excel serial number (1900 date system, offset 25569 from Unix epoch).
+  // Use Math.floor(value) so fractional evening timestamps (e.g. 45780.75) stay on the SAME calendar day!
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value < 20000 || value > 100000) {
+    const wholeSerial = Math.floor(value);
+    if (wholeSerial < 20000 || wholeSerial > 100000) {
       return {
         iso: null,
         raw: String(value),
@@ -101,7 +103,7 @@ export function parseExcelDate(
         flagReason: `Unusual Excel date serial: ${value}`,
       };
     }
-    const utcMs = Math.round((value - 25569) * 86400000);
+    const utcMs = (wholeSerial - 25569) * 86400000;
     const dt = new Date(utcMs);
     const y = dt.getUTCFullYear();
     const m = dt.getUTCMonth() + 1;
@@ -140,8 +142,31 @@ export function parseExcelDate(
     return { iso: null, raw: '', flagged: true, flagReason: 'Empty date' };
   }
 
+  // Strip trailing time part (e.g., "2025-05-10 14:30:00" or "10/05/2025 09:15")
+  const datePart = raw.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i, '').replace(/\s*([-/.\s])\s*/g, '$1').trim();
+
+  // Month-name format like "10-May-2025" or "10/Mar/25"
+  const MONTHS: Record<string, number> = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+    jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const mNameMatch = /^(\d{1,2})[-/. ]([A-Za-z]{3,9})[-/. ](\d{2,4})$/.exec(raw.replace(/\s+\d{1,2}:\d{2}.*$/, ''));
+  if (mNameMatch) {
+    const d = Number(mNameMatch[1]);
+    const m = MONTHS[mNameMatch[2].toLowerCase()];
+    let y = Number(mNameMatch[3]);
+    if (y < 100) y += 2000;
+    if (m && isValidCalendarDate(y, m, d)) {
+      const iso = toISODate(y, m, d);
+      if (y < minYear || y > maxYear) {
+        return { iso, raw, flagged: true, flagReason: `Suspect year ${y} (expected ${minYear}–${maxYear})` };
+      }
+      return { iso, raw, flagged: false };
+    }
+  }
+
   // YYYY-MM-DD
-  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(raw);
+  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(datePart);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
@@ -162,7 +187,7 @@ export function parseExcelDate(
   }
 
   // DD/MM/YYYY or DD-MM-YY or DD.MM.YYYY (Indian convention first)
-  const dmyMatch = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(raw);
+  const dmyMatch = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(datePart);
   if (dmyMatch) {
     const first = Number(dmyMatch[1]);
     const second = Number(dmyMatch[2]);

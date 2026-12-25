@@ -782,6 +782,12 @@ service cloud.firestore {
              isOptionalNullableString(data, 'unit', 32) &&
              isOptionalNullableString(data, 'status', 40) &&
              (!('openingBalancePaise' in data) || (data.openingBalancePaise is int && data.openingBalancePaise >= -1000000000000 && data.openingBalancePaise <= 1000000000000)) &&
+             (!('openingPaise' in data) || (data.openingPaise is int && data.openingPaise >= -1000000000000 && data.openingPaise <= 1000000000000)) &&
+             (!('fuelNormMlPerHr' in data) || data.fuelNormMlPerHr == null || (data.fuelNormMlPerHr is int && data.fuelNormMlPerHr >= 0 && data.fuelNormMlPerHr <= 1000000)) &&
+             (!('rawText' in data) || isBoundedString(data.rawText, 1, 200)) &&
+             (!('canonicalName' in data) || isBoundedString(data.canonicalName, 1, 200)) &&
+             (!('confirmed' in data) || data.confirmed is bool) &&
+             (!('sites' in data) || (data.sites is list && data.sites.size() <= 200)) &&
              (!('createdAt' in data) || isTimestampOrIso(data.createdAt)) &&
              (!('createdBy' in data) || isBoundedString(data.createdBy, 1, 128)) &&
              isTimestampOrIso(data.updatedAt);
@@ -1677,7 +1683,18 @@ service cloud.firestore {
     match /settings/company {
       allow read: if isActiveUser();
 
-      allow create, update: if isActiveOwner() &&
+      allow create: if isValidCompanySettings(request.resource.data) && (
+        isActiveOwner() ||
+        (isAuthenticated() &&
+         !exists(bootstrapPath()) &&
+         existsAfter(bootstrapPath()) &&
+         getAfter(bootstrapPath()).data.ownerUid == request.auth.uid &&
+         existsAfter(userDocPath(request.auth.uid)) &&
+         getAfter(userDocPath(request.auth.uid)).data.role == 'owner' &&
+         getAfter(userDocPath(request.auth.uid)).data.active == true)
+      );
+
+      allow update: if isActiveOwner() &&
         isValidCompanySettings(request.resource.data);
 
       allow delete: if false;

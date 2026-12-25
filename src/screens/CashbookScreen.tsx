@@ -394,7 +394,9 @@ export function CashbookScreen() {
                     1. {t('entryType')}
                   </label>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {CASH_ENTRY_TYPES.filter((et) => et !== 'handover_in').map((et) => (
+                    {CASH_ENTRY_TYPES.filter(
+                      (et) => et !== 'handover_in' && (profile?.role !== 'munshi' || et !== 'topup')
+                    ).map((et) => (
                       <button
                         key={et}
                         type="button"

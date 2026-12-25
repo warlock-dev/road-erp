@@ -28,6 +28,32 @@
       "collectionGroup": "cashEntries",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "date", "order": "DESCENDING" },
+        { "fieldPath": "costBucket", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashEntries",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "holderId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" },
+        { "fieldPath": "costBucket", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashEntries",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" },
+        { "fieldPath": "costBucket", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashEntries",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "holderId", "order": "ASCENDING" },
         { "fieldPath": "costBucket", "order": "ASCENDING" },
         { "fieldPath": "date", "order": "DESCENDING" }
@@ -158,6 +184,14 @@
     },
     {
       "collectionGroup": "procurements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "stockMovements",
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "projectId", "order": "ASCENDING" },

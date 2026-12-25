@@ -96,6 +96,16 @@ export function FleetScreen() {
   const [fpSlip, setFpSlip] = useState('');
   const [fpRemarks, setFpRemarks] = useState('');
 
+  const canDeleteMachine =
+    profile?.role === 'owner' ||
+    profile?.role === 'accountant' ||
+    profile?.role === 'munshi' ||
+    profile?.role === 'store';
+  const canDeleteFuel =
+    profile?.role === 'owner' ||
+    profile?.role === 'accountant' ||
+    profile?.role === 'munshi';
+
   const flash = (s: string) => {
     setMsg(s);
     setTimeout(() => setMsg(''), 4000);
@@ -548,18 +558,20 @@ export function FleetScreen() {
                           {l.hireAmountPaise ? formatINR(l.hireAmountPaise) : ''}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!profile) return;
-                              const r = window.prompt('Reason for delete:');
-                              if (r === null) return;
-                              await softDeleteMachineLog(profile, settings, l, r || 'Deleted');
-                            }}
-                            className="rounded p-1 text-slate-400 hover:text-rose-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {canDeleteMachine && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!profile) return;
+                                const r = window.prompt('Reason for delete:');
+                                if (r === null) return;
+                                await softDeleteMachineLog(profile, settings, l, r || 'Deleted');
+                              }}
+                              className="rounded p-1 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -627,18 +639,20 @@ export function FleetScreen() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-bold text-slate-900">{formatINR(f.amountPaise)}</span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (!profile) return;
-                        const r = window.prompt('Reason for delete:');
-                        if (r === null) return;
-                        await softDeleteFuelPurchase(profile, settings, f, r || 'Deleted');
-                      }}
-                      className="rounded p-1 text-slate-400 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {canDeleteFuel && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!profile) return;
+                          const r = window.prompt('Reason for delete:');
+                          if (r === null) return;
+                          await softDeleteFuelPurchase(profile, settings, f, r || 'Deleted');
+                        }}
+                        className="rounded p-1 text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))

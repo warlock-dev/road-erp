@@ -289,7 +289,9 @@ export function SettingsScreen() {
                   <select
                     value={u.cashHolderId || ''}
                     onChange={(e) =>
-                      updateUserByOwner(profile!, u.uid, u, { cashHolderId: e.target.value || undefined })
+                      updateUserByOwner(profile!, u.uid, u, { cashHolderId: e.target.value || null }).catch((err) =>
+                        window.alert(err instanceof Error ? err.message : 'Update failed')
+                      )
                     }
                     className="input-field w-36 py-1.5 text-xs"
                   >

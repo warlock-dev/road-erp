@@ -53,18 +53,30 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
   // Side-by-side multi-project profitability & progress summary
   const projectCards = useMemo(() => {
     return projects.map((proj) => {
+      const directCashMat = cashEntries
+        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'material')
+        .reduce((s, x) => s + x.amountPaise, 0);
+      const directCashDiesel = cashEntries
+        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'diesel')
+        .reduce((s, x) => s + x.amountPaise, 0);
+      const directCashMachine = cashEntries
+        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'machine')
+        .reduce((s, x) => s + x.amountPaise, 0);
+      const directCashLabour = cashEntries
+        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'labour')
+        .reduce((s, x) => s + x.amountPaise, 0);
       const matCost = procurements
         .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.amountPaise, 0);
+        .reduce((s, x) => s + x.amountPaise, 0) + directCashMat;
       const dieselCost = fuelPurchases
         .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.amountPaise, 0);
+        .reduce((s, x) => s + x.amountPaise, 0) + directCashDiesel;
       const machineCost = machineLogs
         .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + (x.hireAmountPaise || 0), 0);
+        .reduce((s, x) => s + (x.hireAmountPaise || 0), 0) + directCashMachine;
       const labourCost = attendance
         .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.wageEarnedPaise + x.khorakiPaise, 0);
+        .reduce((s, x) => s + x.wageEarnedPaise + x.khorakiPaise, 0) + directCashLabour;
       const subcontractCost = subcontractEntries
         .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'measurement')
         .reduce((s, x) => s + (x.amountPaise || 0), 0);
@@ -108,13 +120,14 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
       const received = pBills.reduce((s, b) => s + b.receivedPaise, 0);
       const receivable = calcRaPendingPaise(netBilled, received);
 
-      const cumLengthMm =
-        dprEntries
-          .filter((d) => !d.deleted && d.projectId === proj.id)
-          .reduce((s, d) => s + d.lengthMm, 0) +
-        dispatchTrips
-          .filter((d) => !d.deleted && d.projectId === proj.id)
-          .reduce((s, d) => s + (d.lengthMm || 0), 0);
+      // Avoid double-counting road length: use DPR length if present, otherwise fall back to dispatchTrips length!
+      const dprLengthMm = dprEntries
+        .filter((d) => !d.deleted && d.projectId === proj.id)
+        .reduce((s, d) => s + d.lengthMm, 0);
+      const dispatchLengthMm = dispatchTrips
+        .filter((d) => !d.deleted && d.projectId === proj.id)
+        .reduce((s, d) => s + (d.lengthMm || 0), 0);
+      const cumLengthMm = dprLengthMm > 0 ? dprLengthMm : dispatchLengthMm;
 
       const boqValue = boqItems
         .filter((b) => !b.deleted && b.projectId === proj.id)
@@ -191,6 +204,7 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
           Labour_INR: fromPaise(c.labourCost),
           Subcontract_INR: fromPaise(c.subcontractCost),
           Overhead_Rent_INR: fromPaise(c.overheadCost),
+          ...(canSeeMisc ? { Misc_Demand_INR: fromPaise(c.miscCost) } : {}),
           TotalCost_INR: fromPaise(c.totalCost),
           GrossBilled_INR: fromPaise(c.grossBilled),
           Received_INR: fromPaise(c.received),

@@ -4,18 +4,45 @@ import {
   createUserWithEmailAndPassword,
   signInWithPopup,
   updateProfile,
+  sendPasswordResetEmail,
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured, useEmulators } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
+import { useApp } from '../context/AppContext';
 import { HardHat, LogIn, UserPlus, AlertCircle, Languages, Terminal } from 'lucide-react';
+
+function friendlyAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+    return 'Incorrect email or password.';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return 'An account with this email already exists. Switch to Sign In.';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return 'Password must be at least 6 characters.';
+  }
+  if (raw.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not yet added under Firebase Console → Auth → Settings → Authorized domains.';
+  }
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  if (raw.includes('auth/configuration-not-found')) {
+    return 'Email/Password sign-in is not enabled in Firebase Console yet.';
+  }
+  return raw;
+}
 
 export function LoginScreen({ authError }: { authError?: string | null }) {
   const { lang, setLang, t } = useI18n();
+  const { setPendingSignupName } = useApp();
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
   if (!isFirebaseConfigured) {
@@ -60,31 +87,50 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id`}
     e.preventDefault();
     if (!auth) return;
     setError('');
+    setInfoMsg('');
     setBusy(true);
     try {
       if (mode === 'login') {
         await signInWithEmailAndPassword(auth, email.trim(), password);
       } else {
+        setPendingSignupName(name.trim().slice(0, 100));
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         if (name.trim()) {
-          await updateProfile(cred.user, { displayName: name.trim() });
+          await updateProfile(cred.user, { displayName: name.trim().slice(0, 100) });
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
+      setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!auth) return;
+    setError('');
+    setInfoMsg('');
+    if (!email.trim()) {
+      setError('Enter your email above first, then click Forgot Password.');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setInfoMsg('Password reset link sent to your email.');
+    } catch (err) {
+      setError(friendlyAuthError(err));
     }
   };
 
   const handleGoogle = async () => {
     if (!auth || !googleProvider) return;
     setError('');
+    setInfoMsg('');
     setBusy(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -123,6 +169,11 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id`}
           <div className="mb-4 flex items-start gap-2 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error || authError}</span>
+          </div>
+        )}
+        {infoMsg && (
+          <div className="mb-4 rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-700">
+            {infoMsg}
           </div>
         )}
 
@@ -195,6 +246,15 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id`}
             {mode === 'login' ? <LogIn className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
             {mode === 'login' ? 'Sign In' : 'Create Account'}
           </button>
+          {mode === 'login' && (
+            <button
+              type="button"
+              onClick={handleForgotPassword}
+              className="w-full text-center text-xs font-medium text-slate-500 hover:text-orange-600 hover:underline"
+            >
+              Forgot Password?
+            </button>
+          )}
         </form>
 
         <div className="my-4 flex items-center gap-3 text-xs text-slate-400">

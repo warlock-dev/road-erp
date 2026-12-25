@@ -198,7 +198,11 @@ export function PlantScreen() {
 
     const grossKg = pGross.trim() ? Math.round(Number(pGross)) : undefined;
     const tareKg = pTare.trim() ? Math.round(Number(pTare)) : undefined;
-    const netKg = grossKg !== undefined && tareKg !== undefined ? Math.max(0, grossKg - tareKg) : undefined;
+    if (grossKg !== undefined && tareKg !== undefined && tareKg > grossKg) {
+      window.alert('Tare weight cannot be greater than Gross weight.');
+      return;
+    }
+    const netKg = grossKg !== undefined && tareKg !== undefined ? grossKg - tareKg : undefined;
     const qtyScaled = netKg !== undefined && netKg > 0 ? netKg * 1000 : toQtyScaled(pQty);
     const unit = netKg !== undefined && netKg > 0 ? 'kg' : mat.unit;
     const ratePaise = Math.max(0, toPaise(pRate));
@@ -272,10 +276,14 @@ export function PlantScreen() {
 
   const handlePhysicalAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profile || !physMatId || !selectedProjectId && !projects[0]?.id) return;
+    if (!profile || !physMatId) return;
+    if (!selectedProjectId) {
+      window.alert('Select a specific Project in the top dropdown before posting a physical stock adjustment.');
+      return;
+    }
     const mat = materials.find((m) => m.id === physMatId);
     if (!mat) return;
-    const projId = selectedProjectId || projects[0].id;
+    const projId = selectedProjectId;
     const bookScaled = stockByMaterial.find((s) => s.mat.id === mat.id)?.stockScaled || 0;
     const physScaled = toQtyScaled(physQty);
     const diffScaled = physScaled - bookScaled;
@@ -576,6 +584,11 @@ export function PlantScreen() {
       {/* TAB 1: PROCUREMENT */}
       {tab === 'procurement' && (
         <div className="space-y-4">
+          {profile?.role === 'plant' ? (
+            <div className="card bg-amber-50 p-4 text-xs font-medium text-amber-900">
+              Material procurement receipts are entered by <b>Store</b>, <b>Munshi</b>, <b>Accountant</b>, or <b>Owner</b>. You can view all receipts below.
+            </div>
+          ) : (
           <form onSubmit={handleSaveProcurement} className="card space-y-3">
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <input type="date" value={pDate} onChange={(e) => setPDate(e.target.value)} required className="input-field" />
@@ -611,8 +624,8 @@ export function PlantScreen() {
                 <select value={pMode} onChange={(e) => setPMode(e.target.value as PaymentMode)} className="input-field">
                   <option value="cash">Cash</option>
                   <option value="upi">UPI</option>
-                  <option value="bank">Bank</option>
-                  <option value="cheque">Cheque</option>
+                  {profile?.role !== 'store' && <option value="bank">Bank</option>}
+                  {profile?.role !== 'store' && <option value="cheque">Cheque</option>}
                 </select>
                 <select value={pHolder} onChange={(e) => setPHolder(e.target.value)} className="input-field">
                   <option value="">Cash Holder</option>
@@ -627,6 +640,7 @@ export function PlantScreen() {
               </button>
             </div>
           </form>
+          )}
 
           <div className="card divide-y divide-slate-100 p-0 text-xs">
             {filtProc.length === 0 ? (
@@ -726,10 +740,40 @@ export function PlantScreen() {
                 </div>
                 {tr.status === 'sent' && (
                   <div className="flex gap-1.5">
-                    <button type="button" onClick={() => confirmSiteTransfer(profile!, tr, 'confirmed', todayISO())} className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await confirmSiteTransfer(profile!, tr, 'confirmed', todayISO());
+                          flash('Transfer confirmed.');
+                        } catch (err) {
+                          window.alert(err instanceof Error ? err.message : 'Confirm failed');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white"
+                    >
                       Confirm Receipt
                     </button>
-                    <button type="button" onClick={() => confirmSiteTransfer(profile!, tr, 'disputed', todayISO())} className="rounded-lg bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await confirmSiteTransfer(profile!, tr, 'disputed', todayISO());
+                          flash('Transfer marked disputed.');
+                        } catch (err) {
+                          window.alert(err instanceof Error ? err.message : 'Update failed');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="rounded-lg bg-rose-100 px-2.5 py-1 font-semibold text-rose-700"
+                    >
                       Dispute
                     </button>
                   </div>
@@ -743,6 +787,11 @@ export function PlantScreen() {
       {/* TAB 3: HOT MIX PLANT (NO JMF) */}
       {tab === 'hmp' && (
         <div className="space-y-4">
+          {profile?.role === 'munshi' ? (
+            <div className="card bg-amber-50 p-4 text-xs font-medium text-amber-900">
+              Hot Mix Plant logs are entered by <b>Plant in-charge</b>, <b>Store</b>, <b>Accountant</b>, or <b>Owner</b>. You can view all logs below.
+            </div>
+          ) : (
           <form onSubmit={handleSaveHmp} className="card grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <input type="date" value={hDate} onChange={(e) => setHDate(e.target.value)} required className="input-field" />
             <select value={hProject} onChange={(e) => setHProject(e.target.value)} required className="input-field">
@@ -774,6 +823,7 @@ export function PlantScreen() {
               <button type="submit" disabled={busy} className="btn-primary">Save HMP Log</button>
             </div>
           </form>
+          )}
 
           <div className="card overflow-hidden p-0 text-xs">
             <div className="overflow-x-auto">

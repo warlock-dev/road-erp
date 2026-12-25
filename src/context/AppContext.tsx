@@ -81,6 +81,9 @@ interface AppContextValue {
   isOnline: boolean;
   hasPendingWrites: boolean;
   fromCache: boolean;
+  syncError: string | null;
+  clearSyncError: () => void;
+  setPendingSignupName: (name: string) => void;
   signOut: () => Promise<void>;
   switchLang: (lang: Lang) => void;
   getHolderBalancePaise: (holderId: string) => number;
@@ -132,6 +135,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [pendingMap, setPendingMap] = useState<Record<string, boolean>>({});
   const [cacheMap, setCacheMap] = useState<Record<string, boolean>>({});
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const pendingSignupNameRef = React.useRef<string>('');
+
+  const clearAllData = () => {
+    setSettings(DEFAULT_COMPANY_SETTINGS);
+    setProjects([]);
+    setParties([]);
+    setMaterials([]);
+    setAssets([]);
+    setCashHolders([]);
+    setAliases([]);
+    setCashEntries([]);
+    setPartyLedger([]);
+    setAlerts([]);
+    setSubcontracts([]);
+    setSubcontractEntries([]);
+    setAttendance([]);
+    setPaymentRuns([]);
+    setFuelPurchases([]);
+    setMachineLogs([]);
+    setProcurements([]);
+    setStockMovements([]);
+    setSiteTransfers([]);
+    setHmpLogs([]);
+    setDispatchTrips([]);
+    setBoqItems([]);
+    setDprEntries([]);
+    setRentContracts([]);
+    setRentDues([]);
+    setRaBills([]);
+    setSummaryBalances([]);
+    setSummaryDaily([]);
+    setSelectedProjectId('');
+    setPendingMap({});
+    setCacheMap({});
+    setSyncError(null);
+  };
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -150,8 +190,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const p = await ensureUserProfile(
         user.uid,
         user.email || '',
-        user.displayName || ''
+        pendingSignupNameRef.current || user.displayName || ''
       );
+      pendingSignupNameRef.current = '';
       setProfile(p);
       if (p.lang === 'hi' || p.lang === 'en') {
         setLang(p.lang);
@@ -173,11 +214,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await loadProfile(user);
       } else {
         setProfile(null);
+        clearAllData();
       }
       setAuthLoading(false);
     });
     return unsub;
   }, []);
+
+  const projectIdsKey = (profile?.projectIds || []).slice().sort().join(',');
 
   useEffect(() => {
     if (!authUser || !profile?.active) return;
@@ -187,6 +231,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setCacheMap((prev) => (prev[key] === cached ? prev : { ...prev, [key]: cached }));
     };
 
+    const onSubErr = (col: string) => (err: Error) => {
+      setSyncError(`${col}: ${err.message}`);
+    };
+
+    const isMunshi = profile.role === 'munshi';
+    const hasProjects = profile.projectIds.length > 0;
+    const assignedProjects = profile.projectIds.slice(0, 10);
+
     const canSeeMisc =
       profile.role === 'owner' ||
       (profile.role === 'accountant' && settings.miscDemandVisibility === 'owner_accountant');
@@ -195,17 +247,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!canSeeMisc) {
       cashWhere.push({ field: 'costBucket', op: '!=', value: 'misc_demand' });
     }
-    if (profile.role === 'munshi') {
+    if (isMunshi) {
       if (profile.cashHolderId) {
         cashWhere.push({ field: 'holderId', op: '==', value: profile.cashHolderId });
-      } else if (profile.projectIds.length > 0) {
-        cashWhere.push({ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) });
+      } else if (hasProjects) {
+        cashWhere.push({ field: 'projectId', op: 'in', value: assignedProjects });
       }
     }
 
+    const canSubCash =
+      profile.role === 'owner' ||
+      profile.role === 'accountant' ||
+      (isMunshi && (Boolean(profile.cashHolderId) || hasProjects));
+
+    const canSubProjScoped = !isMunshi || hasProjects;
+    const munshiProjWhere = isMunshi && hasProjects
+      ? [{ field: 'projectId', op: 'in' as const, value: assignedProjects }]
+      : [];
+
     const ledgerWhere: Array<{ field: string; op: '==' | '!=' | 'in'; value: unknown }> = [];
-    if (profile.role === 'munshi' && profile.projectIds.length > 0) {
-      ledgerWhere.push({ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) });
+    if (isMunshi && hasProjects) {
+      ledgerWhere.push({ field: 'projectId', op: 'in', value: assignedProjects });
     }
 
     const unsubs = [
@@ -213,30 +275,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       subscribeCollection<Project>('projects', (items, p, c) => {
         setProjects(items);
         markMeta('projects', p, c);
-      }),
+      }, { onError: onSubErr('projects') }),
       subscribeCollection<Party>('parties', (items, p, c) => {
         setParties(items);
         markMeta('parties', p, c);
-      }),
+      }, { onError: onSubErr('parties') }),
       subscribeCollection<Material>('materials', (items, p, c) => {
         setMaterials(items);
         markMeta('materials', p, c);
-      }),
+      }, { onError: onSubErr('materials') }),
       subscribeCollection<Asset>('assets', (items, p, c) => {
         setAssets(items);
         markMeta('assets', p, c);
-      }),
+      }, { onError: onSubErr('assets') }),
       subscribeCollection<CashHolder>('cashHolders', (items, p, c) => {
         setCashHolders(items);
         markMeta('cashHolders', p, c);
-      }),
+      }, { onError: onSubErr('cashHolders') }),
       subscribeCollection<AliasEntry>('aliases', (items, p, c) => {
         setAliases(items);
         markMeta('aliases', p, c);
-      }),
-      ...(profile.role === 'plant' || profile.role === 'store'
-        ? []
-        : [
+      }, { onError: onSubErr('aliases') }),
+      ...(canSubCash
+        ? [
             subscribeCollection<CashEntry>(
               'cashEntries',
               (items, p, c) => {
@@ -248,8 +309,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 orderField: 'date',
                 orderDir: 'desc',
                 max: 1000,
+                onError: onSubErr('cashEntries'),
               }
             ),
+          ]
+        : []),
+      ...(profile.role !== 'plant' && profile.role !== 'store' && canSubProjScoped
+        ? [
             subscribeCollection<PartyLedgerEntry>(
               'partyLedger',
               (items, p, c) => {
@@ -261,9 +327,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 orderField: 'date',
                 orderDir: 'desc',
                 max: 2000,
+                onError: onSubErr('partyLedger'),
               }
             ),
-          ]),
+          ]
+        : []),
       subscribeCollection<AlertEntry>(
         'alerts',
         (items, p, c) => {
@@ -284,22 +352,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         },
         { orderField: 'date', orderDir: 'desc', max: 365 }
       ),
-      subscribeCollection<Subcontract>(
-        'subcontracts',
-        (items, p, c) => {
-          setSubcontracts(items);
-          markMeta('subcontracts', p, c);
-        },
-        {
-          whereClauses:
-            profile.role === 'munshi' && profile.projectIds.length > 0
-              ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-              : [],
-        }
-      ),
-      ...(profile.role === 'plant'
-        ? []
-        : [
+      ...(canSubProjScoped
+        ? [
+            subscribeCollection<Subcontract>(
+              'subcontracts',
+              (items, p, c) => {
+                setSubcontracts(items);
+                markMeta('subcontracts', p, c);
+              },
+              { whereClauses: munshiProjWhere, onError: onSubErr('subcontracts') }
+            ),
+          ]
+        : []),
+      ...(profile.role !== 'plant' && canSubProjScoped
+        ? [
             subscribeCollection<SubcontractEntry>(
               'subcontractEntries',
               (items, p, c) => {
@@ -307,19 +373,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 markMeta('subcontractEntries', p, c);
               },
               {
-                whereClauses:
-                  profile.role === 'munshi' && profile.projectIds.length > 0
-                    ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-                    : [],
+                whereClauses: munshiProjWhere,
                 orderField: 'date',
                 orderDir: 'desc',
                 max: 1000,
+                onError: onSubErr('subcontractEntries'),
               }
             ),
-          ]),
-      ...(profile.role === 'plant' || profile.role === 'store'
-        ? []
-        : [
+          ]
+        : []),
+      ...(profile.role !== 'plant' && profile.role !== 'store' && canSubProjScoped
+        ? [
             subscribeCollection<AttendanceRecord>(
               'attendance',
               (items, p, c) => {
@@ -327,16 +391,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 markMeta('attendance', p, c);
               },
               {
-                whereClauses:
-                  profile.role === 'munshi' && profile.projectIds.length > 0
-                    ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-                    : [],
+                whereClauses: munshiProjWhere,
                 orderField: 'date',
                 orderDir: 'desc',
                 max: 1500,
+                onError: onSubErr('attendance'),
               }
             ),
-          ]),
+          ]
+        : []),
       ...(profile.role === 'owner' || profile.role === 'accountant'
         ? [
             subscribeCollection<PaymentRun>(
@@ -345,78 +408,100 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 setPaymentRuns(items);
                 markMeta('paymentRuns', p, c);
               },
-              { orderField: 'paymentDate', orderDir: 'desc', max: 100 }
+              { orderField: 'paymentDate', orderDir: 'desc', max: 100, onError: onSubErr('paymentRuns') }
             ),
           ]
         : []),
-      subscribeCollection<FuelPurchase>(
-        'fuelPurchases',
-        (items, p, c) => {
-          setFuelPurchases(items);
-          markMeta('fuelPurchases', p, c);
-        },
-        {
-          whereClauses:
-            profile.role === 'munshi' && profile.projectIds.length > 0
-              ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-              : [],
-          orderField: 'date',
-          orderDir: 'desc',
-          max: 1000,
-        }
-      ),
-      subscribeCollection<MachineLog>(
-        'machineLogs',
-        (items, p, c) => {
-          setMachineLogs(items);
-          markMeta('machineLogs', p, c);
-        },
-        {
-          whereClauses:
-            profile.role === 'munshi' && profile.projectIds.length > 0
-              ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-              : [],
-          orderField: 'date',
-          orderDir: 'desc',
-          max: 1500,
-        }
-      ),
-      subscribeCollection<Procurement>(
-        'procurements',
-        (items, p, c) => {
-          setProcurements(items);
-          markMeta('procurements', p, c);
-        },
-        {
-          whereClauses:
-            profile.role === 'munshi' && profile.projectIds.length > 0
-              ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-              : [],
-          orderField: 'date',
-          orderDir: 'desc',
-          max: 1000,
-        }
-      ),
-      subscribeCollection<StockMovement>(
-        'stockMovements',
-        (items, p, c) => {
-          setStockMovements(items);
-          markMeta('stockMovements', p, c);
-        },
-        {
-          whereClauses:
-            profile.role === 'munshi' && profile.projectIds.length > 0
-              ? [{ field: 'projectId', op: 'in', value: profile.projectIds.slice(0, 10) }]
-              : [],
-          orderField: 'date',
-          orderDir: 'desc',
-          max: 2000,
-        }
-      ),
-      subscribeCollection<SiteTransfer>('siteTransfers', (items, p, c) => {
-        setSiteTransfers(items);
-        markMeta('siteTransfers', p, c);
-      }),
+      ...(canSubProjScoped
+        ? [
+            subscribeCollection<FuelPurchase>(
+              'fuelPurchases',
+              (items, p, c) => {
+                setFuelPurchases(items);
+                markMeta('fuelPurchases', p, c);
+              },
+              {
+                whereClauses: munshiProjWhere,
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 1000,
+                onError: onSubErr('fuelPurchases'),
+              }
+            ),
+            subscribeCollection<MachineLog>(
+              'machineLogs',
+              (items, p, c) => {
+                setMachineLogs(items);
+                markMeta('machineLogs', p, c);
+              },
+              {
+                whereClauses: munshiProjWhere,
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 1500,
+                onError: onSubErr('machineLogs'),
+              }
+            ),
+            subscribeCollection<Procurement>(
+              'procurements',
+              (items, p, c) => {
+                setProcurements(items);
+                markMeta('procurements', p, c);
+              },
+              {
+                whereClauses: munshiProjWhere,
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 1000,
+                onError: onSubErr('procurements'),
+              }
+            ),
+            subscribeCollection<StockMovement>(
+              'stockMovements',
+              (items, p, c) => {
+                setStockMovements(items);
+                markMeta('stockMovements', p, c);
+              },
+              {
+                whereClauses: munshiProjWhere,
+                orderField: 'date',
+                orderDir: 'desc',
+                max: 2000,
+                onError: onSubErr('stockMovements'),
+              }
+            ),
+          ]
+        : []),
+      ...(!isMunshi
+        ? [
+            subscribeCollection<SiteTransfer>('siteTransfers', (items, p, c) => {
+              setSiteTransfers(items);
+              markMeta('siteTransfers', p, c);
+            }, { onError: onSubErr('siteTransfers') }),
+          ]
+        : hasProjects
+          ? (() => {
+              let fromList: SiteTransfer[] = [];
+              let toList: SiteTransfer[] = [];
+              const mergeTransfers = () => {
+                const byId = new Map<string, SiteTransfer>();
+                [...fromList, ...toList].forEach((tr) => byId.set(tr.id, tr));
+                setSiteTransfers(Array.from(byId.values()));
+              };
+              return [
+                subscribeCollection<SiteTransfer>(
+                  'siteTransfers',
+                  (items) => { fromList = items; mergeTransfers(); },
+                  { whereClauses: [{ field: 'fromProjectId', op: 'in', value: assignedProjects }], onError: onSubErr('siteTransfers:from') }
+                ),
+                subscribeCollection<SiteTransfer>(
+                  'siteTransfers',
+                  (items) => { toList = items; mergeTransfers(); },
+                  { whereClauses: [{ field: 'toProjectId', op: 'in', value: assignedProjects }], onError: onSubErr('siteTransfers:to') }
+                ),
+              ];
+            })()
+          : []),
       subscribeCollection<HmpLog>(
         'hmpLogs',
         (items, p, c) => {
@@ -474,7 +559,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authUser, profile?.active, profile?.role, profile?.cashHolderId, settings.miscDemandVisibility]);
+  }, [authUser, profile?.active, profile?.role, profile?.cashHolderId, projectIdsKey, settings.miscDemandVisibility]);
 
   const balanceMap = useMemo(() => {
     const m = new Map<string, number>();
@@ -511,7 +596,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    clearAllData();
     if (auth) await fbSignOut(auth);
+  };
+
+  const clearSyncError = () => setSyncError(null);
+  const setPendingSignupName = (name: string) => {
+    pendingSignupNameRef.current = name.trim().slice(0, 100);
   };
 
   const refreshProfile = async () => {
@@ -559,6 +650,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isOnline,
         hasPendingWrites,
         fromCache,
+        syncError,
+        clearSyncError,
+        setPendingSignupName,
         signOut,
         switchLang,
         getHolderBalancePaise,

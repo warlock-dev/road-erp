@@ -3320,4 +3320,216 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
       await assertFails(deleteDoc(doc(ownerDb, 'raBills', 'ra-open')));
     });
   });
+
+  describe('Stress audit regression tests', () => {
+    it('allows atomic 3-doc first-owner bootstrap (users + bootstrap + company) once and denies second attempt', async () => {
+      const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+
+      // Solo settings/company create before bootstrap must fail
+      await assertFails(
+        setDoc(doc(ownerDb, 'settings', 'company'), makeCompanySettings(OWNER_UID)),
+      );
+
+      // Atomic 3-doc bootstrap succeeds
+      const batch = writeBatch(ownerDb);
+      batch.set(
+        doc(ownerDb, 'users', OWNER_UID),
+        makeUserDoc(OWNER_UID, { role: 'owner', active: true }),
+      );
+      batch.set(doc(ownerDb, 'settings', 'bootstrap'), {
+        ownerUid: OWNER_UID,
+        initializedAt: NOW_ISO,
+      });
+      batch.set(
+        doc(ownerDb, 'settings', 'company'),
+        makeCompanySettings(OWNER_UID),
+      );
+      await assertSucceeds(batch.commit());
+
+      // Second 3-doc bootstrap attempt by another user must fail
+      const secondDb = testEnv.authenticatedContext(SECOND_OWNER_UID).firestore();
+      const secondBatch = writeBatch(secondDb);
+      secondBatch.set(
+        doc(secondDb, 'users', SECOND_OWNER_UID),
+        makeUserDoc(SECOND_OWNER_UID, { role: 'owner', active: true }),
+      );
+      secondBatch.set(doc(secondDb, 'settings', 'bootstrap'), {
+        ownerUid: SECOND_OWNER_UID,
+        initializedAt: NOW_ISO,
+      });
+      secondBatch.set(
+        doc(secondDb, 'settings', 'company'),
+        makeCompanySettings(SECOND_OWNER_UID),
+      );
+      await assertFails(secondBatch.commit());
+    });
+
+    it('denies munshi reassigning projectId to an unassigned project across all 8 collections', async () => {
+      await seedBaseState({ lockedUntilDate: '2025-03-31' });
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, 'subcontractEntries', 'reg-sce'),
+          makeSubcontractEntry('reg-sce', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'attendance', 'reg-att'),
+          makeAttendance('reg-att', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'fuelPurchases', 'reg-fp'),
+          makeFuelPurchase('reg-fp', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'machineLogs', 'reg-ml'),
+          makeMachineLog('reg-ml', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'procurements', 'reg-proc'),
+          makeProcurement('reg-proc', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'stockMovements', 'reg-sm'),
+          makeStockMovement('reg-sm', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'dispatchTrips', 'reg-dt'),
+          makeDispatchTrip('reg-dt', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        batch.set(
+          doc(db, 'dprEntries', 'reg-dpr'),
+          makeDprEntry('reg-dpr', MUNSHI_UID, { projectId: 'proj-assigned' }),
+        );
+        await batch.commit();
+      });
+
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+      const targets: Array<[string, string]> = [
+        ['subcontractEntries', 'reg-sce'],
+        ['attendance', 'reg-att'],
+        ['fuelPurchases', 'reg-fp'],
+        ['machineLogs', 'reg-ml'],
+        ['procurements', 'reg-proc'],
+        ['stockMovements', 'reg-sm'],
+        ['dispatchTrips', 'reg-dt'],
+        ['dprEntries', 'reg-dpr'],
+      ];
+
+      for (const [col, id] of targets) {
+        await assertFails(
+          updateDoc(doc(munshiDb, col, id), {
+            projectId: 'proj-other',
+            updatedAt: '2025-05-11T10:00:00.000Z',
+          }),
+        );
+      }
+    });
+
+    it('tightens isValidMaster bounds for fuelNormMlPerHr, aliases.confirmed, openingPaise, and sites', async () => {
+      await seedBaseState();
+      const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+
+      // assets.fuelNormMlPerHr: negative and overflow rejected; valid int and null accepted
+      await assertFails(
+        setDoc(doc(ownerDb, 'assets', 'asset-neg-norm'), {
+          id: 'asset-neg-norm',
+          name: 'JCB Bad',
+          fuelNormMlPerHr: -1,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertFails(
+        setDoc(doc(ownerDb, 'assets', 'asset-overflow-norm'), {
+          id: 'asset-overflow-norm',
+          name: 'JCB Overflow',
+          fuelNormMlPerHr: 1000001,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'assets', 'asset-ok-norm'), {
+          id: 'asset-ok-norm',
+          name: 'JCB Good',
+          fuelNormMlPerHr: 6500,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'assets', 'asset-null-norm'), {
+          id: 'asset-null-norm',
+          name: 'Roller Null Norm',
+          fuelNormMlPerHr: null,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+
+      // aliases.confirmed: non-boolean rejected; valid boolean & bounded strings accepted
+      await assertFails(
+        setDoc(doc(ownerDb, 'aliases', 'alias-bad-bool'), {
+          id: 'alias-bad-bool',
+          rawText: 'sharma fuel',
+          canonicalName: 'Sharma Fuel Station',
+          confirmed: 'yes',
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertFails(
+        setDoc(doc(ownerDb, 'aliases', 'alias-empty-raw'), {
+          id: 'alias-empty-raw',
+          rawText: '',
+          canonicalName: 'Sharma Fuel Station',
+          confirmed: false,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'aliases', 'alias-ok'), {
+          id: 'alias-ok',
+          rawText: 'sharma fuel',
+          canonicalName: 'Sharma Fuel Station',
+          confirmed: true,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+
+      // cashHolders.openingPaise bounds
+      await assertFails(
+        setDoc(doc(ownerDb, 'cashHolders', 'holder-overflow'), {
+          id: 'holder-overflow',
+          name: 'Site Cash',
+          openingPaise: 1000000000001,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'cashHolders', 'holder-ok'), {
+          id: 'holder-ok',
+          name: 'Site Cash',
+          openingPaise: 500000,
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+
+      // projects.sites max size 200
+      await assertFails(
+        setDoc(doc(ownerDb, 'projects', 'proj-too-many-sites'), {
+          id: 'proj-too-many-sites',
+          name: 'Huge Highway',
+          sites: Array.from({ length: 201 }, (_, i) => ({ id: `s-${i}`, name: `Site ${i}` })),
+          deleted: false,
+          updatedAt: NOW_ISO,
+        }),
+      );
+    });
+  });
 });

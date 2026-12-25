@@ -777,7 +777,24 @@ export function ImportScreen() {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600">Import Type</label>
-              <select value={importKind} onChange={(e) => setImportKind(e.target.value as ImportKind)} className="input-field">
+              <select
+                value={importKind}
+                onChange={(e) => {
+                  setImportKind(e.target.value as ImportKind);
+                  setColDate(-1);
+                  setColParticular(-1);
+                  setColParty(-1);
+                  setColOutflow(-1);
+                  setColInflow(-1);
+                  setColMode(-1);
+                  setColQty(-1);
+                  setColRate(-1);
+                  setColOpenMeter(-1);
+                  setColCloseMeter(-1);
+                  setColDiesel(-1);
+                }}
+                className="input-field"
+              >
                 <option value="cashbook">Cashbook Rows</option>
                 <option value="parties">Parties / People List</option>
                 <option value="attendance">Attendance Grid (Days 1–31)</option>
@@ -1061,9 +1078,9 @@ export function ImportScreen() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {preview.rows.slice(0, 50).map((r) => (
+                  {preview.rows.slice(0, 50).map((r, idx) => (
                     <tr
-                      key={r.excelRow}
+                      key={`${r.excelRow}_${idx}`}
                       className={
                         r.skipReason ? 'bg-slate-50 text-slate-400' : r.flagReason ? 'bg-amber-50' : ''
                       }
@@ -1073,7 +1090,11 @@ export function ImportScreen() {
                       <td className="px-3 py-2">{r.partyText || '—'}</td>
                       <td className="px-3 py-2">{r.particular || '—'}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
-                        {r.amountPaise ? `${r.isInflow ? '+' : ''}${formatINR(r.amountPaise)}` : ''}
+                        {r.amountPaise
+                          ? importKind === 'machines'
+                            ? `${r.amountPaise / 1000} L`
+                            : `${r.isInflow ? '+' : ''}${formatINR(r.amountPaise)}`
+                          : ''}
                       </td>
                       <td className="px-3 py-2">
                         {r.skipReason ? (

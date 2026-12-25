@@ -57,6 +57,8 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
     setSelectedProjectId,
     isOnline,
     hasPendingWrites,
+    syncError,
+    clearSyncError,
     alerts,
     signOut,
     switchLang,
@@ -270,6 +272,14 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
                 {t('periodLocked')} <b>{formatDDMMYYYY(settings.lockedUntilDate)}</b>
                 {role === 'owner' ? ' (Owner can override with audit log)' : ''}
               </span>
+            </div>
+          )}
+          {syncError && (
+            <div className="flex items-center justify-between gap-2 border-t border-rose-200 bg-rose-50 px-4 py-1.5 text-[11px] font-medium text-rose-800">
+              <span className="truncate">Sync warning: {syncError}</span>
+              <button type="button" onClick={clearSyncError} className="shrink-0 font-bold underline">
+                Dismiss
+              </button>
             </div>
           )}
         </header>
