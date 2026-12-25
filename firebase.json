@@ -1,4 +1,18 @@
 {
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Road Construction ERP",
+        "supportEmail": "warlocknok@gmail.com",
+        "authorizedRedirectUris": [
+          "https://road-construction-erp-in.firebaseapp.com/__/auth/handler",
+          "https://warlock-dev.github.io/road-erp/",
+          "http://localhost:5173"
+        ]
+      }
+    }
+  },
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
