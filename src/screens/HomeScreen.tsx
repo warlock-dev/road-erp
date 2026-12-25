@@ -103,6 +103,14 @@ export function HomeScreen({ setRoute }: { setRoute: (r: RouteKey) => void }) {
             <Plus className="h-4 w-4" />
             {t('newCashEntry')}
           </button>
+          <button
+            type="button"
+            onClick={() => setRoute('reports')}
+            className="btn-secondary"
+          >
+            <Download className="h-4 w-4 text-rose-600" />
+            All PDFs &amp; Reports
+          </button>
           <a
             href={buildWhatsAppShareUrl(
               formatDailySummaryWhatsApp({

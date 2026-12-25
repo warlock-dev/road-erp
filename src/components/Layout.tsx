@@ -24,6 +24,7 @@ import {
   Download,
   Search,
   FileDown,
+  FileText,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
@@ -42,6 +43,7 @@ export type RouteKey =
   | 'plant'
   | 'operations'
   | 'dashboards'
+  | 'reports'
   | 'opening'
   | 'masters'
   | 'import'
@@ -150,6 +152,12 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
       label: t('dashboards'),
       icon: <TrendingUp className="h-5 w-5" />,
       visible: role === 'owner' || role === 'accountant',
+    },
+    {
+      key: 'reports',
+      label: 'Reports & PDFs',
+      icon: <FileText className="h-5 w-5" />,
+      visible: role === 'owner' || role === 'accountant' || role === 'plant' || role === 'store',
     },
     { key: 'ledgers', label: t('ledgers'), icon: <BookOpen className="h-5 w-5" />, visible: true },
     {

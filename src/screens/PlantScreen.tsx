@@ -10,7 +10,13 @@ import {
   AlertTriangle,
   Table2,
   Copy,
+  FileText,
 } from 'lucide-react';
+import {
+  exportCementReport,
+  exportHmpReport,
+  exportProcurementReport,
+} from '../lib/categoryExports';
 import { findDuplicateChallanSlips } from '../lib/advancedAnalytics';
 import { BulkEntryGridModal, type BulkGridColumn } from '../components/BulkEntryGridModal';
 import { useApp } from '../context/AppContext';
@@ -665,6 +671,24 @@ export function PlantScreen() {
           <button type="button" onClick={handleExportAll} className="btn-secondary">
             <Download className="h-4 w-4" />
             {t('exportExcel')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const f = {
+                companyName: settings.companyName,
+                projectLabel: selectedProjectId ? projects.find((p) => p.id === selectedProjectId)?.name || 'Project' : 'All Projects',
+                projectId: selectedProjectId,
+                fromDate: '',
+                toDate: todayISO(),
+              };
+              if (tab === 'hmp') exportHmpReport('pdf', f, hmpLogs);
+              else if (tab === 'stock') exportCementReport('pdf', f, procurements, [], machineLogs, parties);
+              else exportProcurementReport('pdf', f, procurements);
+            }}
+            className="btn-secondary"
+          >
+            <FileText className="h-4 w-4" /> PDF
           </button>
         </div>
       </div>

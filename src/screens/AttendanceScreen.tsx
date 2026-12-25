@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Save, Download, AlertTriangle, Copy, CheckCircle2 } from 'lucide-react';
+import { Save, Download, FileText, AlertTriangle, Copy, CheckCircle2 } from 'lucide-react';
+import { exportAttendanceReport } from '../lib/categoryExports';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, fromPaise, toPaise } from '../lib/money';
@@ -247,6 +248,26 @@ export function AttendanceScreen() {
           <button type="button" onClick={handleExport} className="btn-secondary">
             <Download className="h-4 w-4" />
             {t('exportExcel')}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportAttendanceReport(
+                'pdf',
+                {
+                  companyName: settings.companyName,
+                  projectLabel: projectId ? projects.find((p) => p.id === projectId)?.name || 'Project' : 'All Projects',
+                  projectId,
+                  fromDate: '',
+                  toDate: todayISO(),
+                },
+                attendance
+              )
+            }
+            className="btn-secondary"
+          >
+            <FileText className="h-4 w-4" />
+            PDF
           </button>
           {canEdit && (
             <>

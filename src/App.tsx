@@ -16,6 +16,7 @@ const FleetScreen = lazy(() => import('./screens/FleetScreen').then((m) => ({ de
 const PlantScreen = lazy(() => import('./screens/PlantScreen').then((m) => ({ default: m.PlantScreen })));
 const OperationsScreen = lazy(() => import('./screens/OperationsScreen').then((m) => ({ default: m.OperationsScreen })));
 const DashboardsScreen = lazy(() => import('./screens/DashboardsScreen').then((m) => ({ default: m.DashboardsScreen })));
+const ReportsScreen = lazy(() => import('./screens/ReportsScreen').then((m) => ({ default: m.ReportsScreen })));
 const OpeningBalancesScreen = lazy(() => import('./screens/OpeningBalancesScreen').then((m) => ({ default: m.OpeningBalancesScreen })));
 const MastersScreen = lazy(() => import('./screens/MastersScreen').then((m) => ({ default: m.MastersScreen })));
 const ImportScreen = lazy(() => import('./screens/ImportScreen').then((m) => ({ default: m.ImportScreen })));
@@ -113,6 +114,7 @@ function AppShell() {
         {route === 'plant' && <PlantScreen />}
         {route === 'operations' && <OperationsScreen />}
         {route === 'dashboards' && <DashboardsScreen setRoute={setRoute} />}
+        {route === 'reports' && <ReportsScreen />}
         {route === 'ledgers' && <LedgersScreen />}
         {route === 'opening' && <OpeningBalancesScreen />}
         {route === 'masters' && <MastersScreen />}

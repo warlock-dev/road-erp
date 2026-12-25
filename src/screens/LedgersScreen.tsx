@@ -10,6 +10,7 @@ import { newClientId } from '../lib/ids';
 import { PARTY_TYPES, type LedgerDirection, type Party } from '../lib/schema';
 import { saveManualPartyLedgerEntry } from '../lib/firestoreService';
 import { exportToExcel, exportToPDF } from '../lib/excel';
+import { exportPartywiseReport } from '../lib/categoryExports';
 
 export function LedgersScreen() {
   const {
@@ -383,10 +384,33 @@ export function LedgersScreen() {
             Click any party or person to drill down into every entry behind the balance
           </p>
         </div>
-        <button type="button" onClick={handleExportSummaryExcel} className="btn-secondary">
-          <Download className="h-4 w-4" />
-          {t('exportExcel')}
-        </button>
+        <div className="flex gap-2">
+          <button type="button" onClick={handleExportSummaryExcel} className="btn-secondary">
+            <Download className="h-4 w-4" />
+            {t('exportExcel')}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportPartywiseReport(
+                'pdf',
+                {
+                  companyName: settings.companyName,
+                  projectLabel: selectedProjectId ? projects.find((p) => p.id === selectedProjectId)?.name || 'Project' : 'All Projects',
+                  projectId: selectedProjectId,
+                  fromDate: '',
+                  toDate: todayISO(),
+                },
+                filteredParties,
+                getPartyBalancePaise
+              )
+            }
+            className="btn-secondary"
+          >
+            <FileText className="h-4 w-4" />
+            PDF
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3">

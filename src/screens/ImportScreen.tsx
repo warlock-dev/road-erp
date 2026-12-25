@@ -174,6 +174,279 @@ export function ImportScreen() {
     if (d1 >= 0) setColDayStart(d1);
   };
 
+  // 1-Click Auto-Import ALL sheets from uploaded Excel (skips README/summary, auto-maps columns!)
+  const handleAutoImportAllSheets = async () => {
+    if (!workbook || !profile) return;
+    setErrorMsg('');
+    setResultMsg('');
+    setImporting(true);
+    const nowIso = new Date().toISOString();
+    const defaultProj = targetProjectId || projects[0]?.id || '';
+    const defaultHolder = targetHolderId || cashHolders[0]?.id || '';
+    const summary: string[] = [];
+
+    try {
+      const sheetKind = (name: string): ImportKind | null => {
+        const s = name.toLowerCase();
+        if (s.includes('readme') || s.includes('intro') || s.includes('master') || s.includes('boq') || s.includes('project') || s.includes('transfer') || s.includes('hmp') || s.includes('dispatch') || s.includes('dpr') || s.includes('ra_bill') || s.includes('rent') || s.includes('cash_close')) return null;
+        if (s.includes('part')) return 'parties';
+        if (s.includes('cash')) return 'cashbook';
+        if (s.includes('fuel') || s.includes('diesel')) return 'fuel';
+        if (s.includes('machine') || s.includes('jcb') || s.includes('fleet')) return 'machines';
+        if (s.includes('procure') || s.includes('weigh') || s.includes('crusher')) return 'procurement';
+        return null;
+      };
+
+      // Order: parties first so names exist, then cashbook / fuel / machines / procurement
+      const order: ImportKind[] = ['parties', 'cashbook', 'fuel', 'machines', 'procurement'];
+      for (const wanted of order) {
+        for (const sh of workbook.sheets) {
+          if (sheetKind(sh.name) !== wanted) continue;
+          const hdr = (sh.rawRows[0] || []).map((c) => String(c ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
+          const col = (...keys: string[]) => hdr.findIndex((h) => keys.some((k) => h === k || h.includes(k)));
+          const batchId = newClientId('impb');
+          const batchMeta: ImportBatch = {
+            id: batchId,
+            fileName: workbook.fileName,
+            sheetName: sh.name,
+            importType: wanted,
+            status: 'completed',
+            totalRows: Math.max(0, sh.rawRows.length - 1),
+            importedRows: 0,
+            skippedRows: 0,
+            errorRows: 0,
+            summary: { sourceTotalPaise: 0, importedTotalPaise: 0, diffPaise: 0 },
+            createdBy: profile.uid,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            completedAt: nowIso,
+          };
+
+          if (wanted === 'parties') {
+            const cName = col('name', 'party');
+            const cType = col('type', 'role');
+            const cPhone = col('phone', 'mobile');
+            const cOpen = col('opening', 'balance');
+            const list: Party[] = [];
+            for (let i = 1; i < sh.rawRows.length; i++) {
+              const r = sh.rawRows[i] || [];
+              if (isSubtotalOrSummaryRow(r).isSubtotal) continue;
+              const name = String(cName >= 0 ? r[cName] : r[0] ?? '').trim();
+              if (!name) continue;
+              const rt = String(cType >= 0 ? r[cType] : '').toLowerCase();
+              const pType: PartyType = rt.includes('crush') ? 'crusher' : rt.includes('sand') ? 'sand' : rt.includes('cement') ? 'cement' : rt.includes('steel') ? 'steel' : rt.includes('bitu') ? 'bitumen' : rt.includes('pump') || rt.includes('fuel') ? 'fuel_pump' : rt.includes('hire') ? 'hire_owner' : rt.includes('sub') ? 'subcontractor' : rt.includes('land') ? 'landlord' : rt.includes('staff') ? 'staff' : rt.includes('labour') ? 'labour' : 'other';
+              list.push({
+                id: makeImportDocId('party', workbook.fileName, sh.name, i + 1, name),
+                name,
+                type: pType,
+                phone: cPhone >= 0 ? String(r[cPhone] ?? '').trim() || undefined : undefined,
+                openingBalancePaise: cOpen >= 0 ? toPaise(r[cOpen] as string | number) : 0,
+                openingDate: '',
+                projectIds: defaultProj ? [defaultProj] : [],
+                active: true,
+                deleted: false,
+                importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
+                clientCreatedAt: nowIso,
+              });
+            }
+            if (list.length > 0) {
+              batchMeta.importedRows = list.length;
+              const res = await commitPartiesImport(profile, batchMeta, list);
+              summary.push(`Parties: +${res.importedCount}`);
+            }
+          } else if (wanted === 'cashbook' && defaultHolder) {
+            const cDate = col('date');
+            const cPart = col('particular', 'note', 'desc');
+            const cOut = col('outflow', 'paid', 'debit');
+            const cIn = col('inflow', 'received', 'credit');
+            const cMode = col('mode');
+            const list: CashEntry[] = [];
+            for (let i = 1; i < sh.rawRows.length; i++) {
+              const r = sh.rawRows[i] || [];
+              if (isSubtotalOrSummaryRow(r).isSubtotal) continue;
+              const pd = parseExcelDate(cDate >= 0 ? r[cDate] : '');
+              if (!pd.iso) continue;
+              const outP = cOut >= 0 ? toPaise(r[cOut] as string | number) : 0;
+              const inP = cIn >= 0 ? toPaise(r[cIn] as string | number) : 0;
+              const isIn = inP > 0 && outP <= 0;
+              const amt = isIn ? inP : outP;
+              if (amt <= 0) continue;
+              const mRaw = String(cMode >= 0 ? r[cMode] : '').toLowerCase();
+              const mode: PaymentMode = mRaw.includes('upi') ? 'upi' : mRaw.includes('bank') ? 'bank' : mRaw.includes('cheq') ? 'cheque' : 'cash';
+              list.push({
+                id: makeImportDocId('cashbook', workbook.fileName, sh.name, i + 1, `${pd.iso}|${amt}`),
+                date: pd.iso,
+                fy: getFY(pd.iso, settings.fyStartMonth),
+                holderId: defaultHolder,
+                entryType: isIn ? 'topup' : 'expense',
+                amountPaise: amt,
+                mode,
+                category: isIn ? 'Top-up' : defaultCostBucket,
+                costBucket: isIn ? 'transfer' : defaultCostBucket,
+                projectId: defaultProj || undefined,
+                particular: String(cPart >= 0 ? r[cPart] : 'Imported row').trim().slice(0, 500) || 'Imported row',
+                createdBy: profile.uid,
+                deleted: false,
+                importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
+                clientCreatedAt: nowIso,
+              });
+            }
+            if (list.length > 0) {
+              batchMeta.importedRows = list.length;
+              const res = await commitCashbookImport(profile, batchMeta, list);
+              summary.push(`Cashbook: +${res.importedCount}`);
+            }
+          } else if (wanted === 'fuel' && defaultProj) {
+            const cDate = col('date');
+            const cLit = col('litres', 'qty');
+            const cRate = col('rate');
+            const cPump = col('pump', 'party');
+            const cSlip = col('slip');
+            const list: FuelPurchase[] = [];
+            for (let i = 1; i < sh.rawRows.length; i++) {
+              const r = sh.rawRows[i] || [];
+              if (isSubtotalOrSummaryRow(r).isSubtotal) continue;
+              const pd = parseExcelDate(cDate >= 0 ? r[cDate] : '');
+              const qtyMl = toMl(cLit >= 0 ? (r[cLit] as string | number) : 0);
+              const rateP = toPaise(cRate >= 0 ? (r[cRate] as string | number) : 0);
+              if (!pd.iso || qtyMl <= 0) continue;
+              const pumpName = String(cPump >= 0 ? r[cPump] : 'Fuel Pump').trim() || 'Fuel Pump';
+              list.push({
+                id: makeImportDocId('fuel', workbook.fileName, sh.name, i + 1, `${pd.iso}|${qtyMl}`),
+                date: pd.iso,
+                fy: getFY(pd.iso, settings.fyStartMonth),
+                projectId: defaultProj,
+                pumpPartyId: parties.find((p) => p.name.toLowerCase() === pumpName.toLowerCase())?.id || 'imp_pump',
+                pumpName,
+                slipNo: cSlip >= 0 ? String(r[cSlip] ?? '').trim() || undefined : undefined,
+                qtyMl,
+                ratePaisePerL: rateP,
+                amountPaise: calcFuelAmountPaise(qtyMl, rateP),
+                paymentType: 'credit',
+                createdBy: profile.uid,
+                deleted: false,
+                importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
+                clientCreatedAt: nowIso,
+              });
+            }
+            if (list.length > 0) {
+              batchMeta.importedRows = list.length;
+              const res = await commitFuelImport(profile, batchMeta, list);
+              summary.push(`Fuel: +${res.importedCount}`);
+            }
+          } else if (wanted === 'machines' && defaultProj) {
+            const cDate = col('date');
+            const cMach = col('machine', 'code', 'asset');
+            const cOpen = col('openmeter', 'open');
+            const cClose = col('closemeter', 'close');
+            const cHrs = col('runninghrs', 'hrs');
+            const cDsl = col('diesel');
+            const list: MachineLog[] = [];
+            for (let i = 1; i < sh.rawRows.length; i++) {
+              const r = sh.rawRows[i] || [];
+              if (isSubtotalOrSummaryRow(r).isSubtotal) continue;
+              const pd = parseExcelDate(cDate >= 0 ? r[cDate] : '');
+              if (!pd.iso) continue;
+              const mName = String(cMach >= 0 ? r[cMach] : 'Machine').trim() || 'Machine';
+              const openT = cOpen >= 0 ? toReadingTenths(r[cOpen] as string | number) : undefined;
+              const closeT = cClose >= 0 ? toReadingTenths(r[cClose] as string | number) : undefined;
+              const hrs = cHrs >= 0 ? Number(r[cHrs]) || 0 : 0;
+              const mins = openT !== undefined && closeT !== undefined && closeT > openT ? meterTenthsToMinutes(openT, closeT) : Math.round(hrs * 60);
+              const dMl = toMl(cDsl >= 0 ? (r[cDsl] as string | number) : 0);
+              const matched = assets.find((a) => mName.toLowerCase().includes(a.code.toLowerCase()) || mName.toLowerCase().includes(a.name.toLowerCase()));
+              list.push({
+                id: makeImportDocId('mlog', workbook.fileName, sh.name, i + 1, `${pd.iso}|${mName}`),
+                date: pd.iso,
+                fy: getFY(pd.iso, settings.fyStartMonth),
+                projectId: defaultProj,
+                assetId: matched?.id || 'imp_asset',
+                assetName: matched?.name || mName,
+                assetCode: matched?.code || normalizeVehicleCode(mName),
+                status: mins > 0 ? 'working' : 'no_work',
+                openReadingTenths: openT,
+                closeReadingTenths: closeT,
+                runningMinutes: mins,
+                dieselMl: dMl,
+                createdBy: profile.uid,
+                deleted: false,
+                importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
+                clientCreatedAt: nowIso,
+              });
+            }
+            if (list.length > 0) {
+              batchMeta.importedRows = list.length;
+              const res = await commitMachineLogsImport(profile, batchMeta, list);
+              summary.push(`Machines: +${res.importedCount}`);
+            }
+          } else if (wanted === 'procurement' && defaultProj) {
+            const cDate = col('date');
+            const cSup = col('supplier', 'party');
+            const cMat = col('material', 'item');
+            const cCh = col('challan');
+            const cVeh = col('vehicle');
+            const cGr = col('gross');
+            const cTa = col('tare');
+            const cQty = col('qty');
+            const cRate = col('rate');
+            const list: Procurement[] = [];
+            for (let i = 1; i < sh.rawRows.length; i++) {
+              const r = sh.rawRows[i] || [];
+              if (isSubtotalOrSummaryRow(r).isSubtotal) continue;
+              const pd = parseExcelDate(cDate >= 0 ? r[cDate] : '');
+              if (!pd.iso) continue;
+              const gross = Math.round(Number(cGr >= 0 ? r[cGr] : 0) || 0);
+              const tare = Math.round(Number(cTa >= 0 ? r[cTa] : 0) || 0);
+              const netKg = gross > tare ? calcWeighbridgeNet(gross, tare).computedNetKg : 0;
+              const rateP = toPaise(cRate >= 0 ? (r[cRate] as string | number) : 0);
+              const qtyVal = netKg > 0 ? netKg / 1000 : Number(cQty >= 0 ? r[cQty] : 0) || 0;
+              if (qtyVal <= 0) continue;
+              const matName = String(cMat >= 0 ? r[cMat] : 'Material').trim();
+              const supName = String(cSup >= 0 ? r[cSup] : 'Supplier').trim();
+              list.push({
+                id: makeImportDocId('proc', workbook.fileName, sh.name, i + 1, `${pd.iso}|${qtyVal}`),
+                date: pd.iso,
+                fy: getFY(pd.iso, settings.fyStartMonth),
+                projectId: defaultProj,
+                partyId: parties.find((p) => p.name.toLowerCase() === supName.toLowerCase())?.id || 'imp_sup',
+                partyName: supName,
+                materialId: materials.find((m) => m.name.toLowerCase() === matName.toLowerCase())?.id || 'imp_mat',
+                materialName: matName,
+                challanOrRstNo: cCh >= 0 ? String(r[cCh] ?? '').trim() || undefined : undefined,
+                vehicleCode: cVeh >= 0 ? normalizeVehicleCode(String(r[cVeh] ?? '')) || undefined : undefined,
+                grossKg: gross || undefined,
+                tareKg: tare || undefined,
+                netKg: netKg || undefined,
+                qtyScaled: toQtyScaled(qtyVal),
+                unit: netKg > 0 ? 'MT' : 'unit',
+                ratePaise: rateP,
+                amountPaise: netKg > 0 ? calcWeightAmountPaise(netKg, rateP) : Math.round(qtyVal * rateP),
+                createdBy: profile.uid,
+                deleted: false,
+                importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
+                clientCreatedAt: nowIso,
+              });
+            }
+            if (list.length > 0) {
+              batchMeta.importedRows = list.length;
+              const res = await commitProcurementImport(profile, batchMeta, list);
+              summary.push(`Procurement: +${res.importedCount}`);
+            }
+          }
+        }
+      }
+
+      setResultMsg(
+        summary.length > 0
+          ? `Auto-Imported ALL matching sheets! ${summary.join(' · ')}`
+          : 'No importable sheets found (check sheet names or use manual mapping below).'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Auto-import failed');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   useEffect(() => {
     if (profile?.role === 'owner' || profile?.role === 'accountant') {
       return subscribeCollection<ImportBatch>('importBatches', setHistory, {
@@ -870,6 +1143,22 @@ export function ImportScreen() {
           <span className="mt-1 text-xs text-slate-400">Parsed locally in your browser — nothing uploaded to Storage</span>
           <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} className="hidden" />
         </label>
+        {workbook && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5">
+            <span className="text-xs font-medium text-emerald-900">
+              Skip manual mapping? Import <b>Parties, Cashbook, Fuel, Machines &amp; Procurement</b> sheets all at once!
+            </span>
+            <button
+              type="button"
+              disabled={importing}
+              onClick={handleAutoImportAllSheets}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {importing ? 'Importing...' : 'Auto-Import ALL Sheets'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Step 2: Sheet & Mapping */}
