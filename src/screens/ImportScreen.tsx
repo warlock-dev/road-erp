@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Upload, AlertTriangle, CheckCircle2, ArrowRight, FileSpreadsheet } from 'lucide-react';
+import { Upload, AlertTriangle, CheckCircle2, ArrowRight, FileSpreadsheet, Sparkles } from 'lucide-react';
+import { DEMO_MARKER_PROJECT_ID, seedDemoCompany } from '../lib/demoSeeder';
 import { useApp } from '../context/AppContext';
 import {
   normalizeVehicleCode,
@@ -98,9 +99,80 @@ export function ImportScreen() {
   const [defaultCostBucket, setDefaultCostBucket] = useState<CostBucket>('overhead');
 
   const [importing, setImporting] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [demoProgress, setDemoProgress] = useState('');
   const [resultMsg, setResultMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [history, setHistory] = useState<ImportBatch[]>([]);
+  const demoAlreadyLoaded = projects.some((p) => p.id === DEMO_MARKER_PROJECT_ID);
+
+  const handleLoadDemoCompany = async () => {
+    if (!profile) return;
+    if (demoAlreadyLoaded) {
+      setResultMsg('Demo company (Shree Bharat Infra & Roads) is already loaded! Open Owner Dashboards, Fleet, Subcontracts, or click Binder PDF to showcase.');
+      return;
+    }
+    setErrorMsg('');
+    setResultMsg('');
+    setSeedingDemo(true);
+    try {
+      const res = await seedDemoCompany(profile, settings, setDemoProgress);
+      setResultMsg(`Demo company loaded (${res.created} records across ALL modules & 13 planted red flags)! Open Owner Dashboards, Fleet, Subcontracts, Plant, or click Binder PDF.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Demo load failed');
+    } finally {
+      setSeedingDemo(false);
+      setDemoProgress('');
+    }
+  };
+
+  // Smart auto-detect importKind + column mapping from sheet name & header row
+  const autoMapSheet = (sheet: { name: string; rawRows: unknown[][] }, hRow = 1) => {
+    const sName = sheet.name.toLowerCase();
+    const detectedKind: ImportKind = sName.includes('part')
+      ? 'parties'
+      : sName.includes('attend')
+        ? 'attendance'
+        : sName.includes('subcontract')
+          ? 'subcontract'
+          : sName.includes('fuel') || sName.includes('diesel')
+            ? 'fuel'
+            : sName.includes('machine') || sName.includes('jcb') || sName.includes('fleet')
+              ? 'machines'
+              : sName.includes('procure') || sName.includes('weigh') || sName.includes('crusher')
+                ? 'procurement'
+                : 'cashbook';
+    setImportKind(detectedKind);
+    const hdr = (sheet.rawRows[Math.max(0, hRow - 1)] || []).map((c) =>
+      String(c ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+    );
+    const find = (...keys: string[]) => hdr.findIndex((h) => keys.some((k) => h === k || h.includes(k)));
+    setColDate(find('date'));
+    setColParticular(find('particular', 'note', 'desc', 'remark', 'material'));
+    setColParty(
+      detectedKind === 'parties' || detectedKind === 'attendance'
+        ? find('name', 'party', 'person', 'worker')
+        : detectedKind === 'fuel'
+          ? find('pump', 'party', 'supplier')
+          : detectedKind === 'machines'
+            ? find('machine', 'asset', 'vehicle', 'code')
+            : find('party', 'supplier', 'subcontractor', 'name')
+    );
+    setColOutflow(find('outflow', 'paid', 'debit', 'amountinr', 'amount'));
+    setColInflow(find('inflow', 'credit', 'received'));
+    setColMode(find('mode', 'paytype', 'paymenttype'));
+    setColPartyType(find('type', 'role', 'category'));
+    setColPhone(find('phone', 'mobile'));
+    setColOpening(find('opening', 'balance'));
+    setColQty(find('qty', 'litres', 'netkg', 'gross'));
+    setColRate(find('rate', 'wage'));
+    setColOpenMeter(find('openmeter', 'open'));
+    setColCloseMeter(find('closemeter', 'close'));
+    setColDiesel(find('diesel', 'fuel'));
+    setColWage(find('dailywage', 'wage'));
+    const d1 = hdr.findIndex((h) => h === 'd1' || h === '1');
+    if (d1 >= 0) setColDayStart(d1);
+  };
 
   useEffect(() => {
     if (profile?.role === 'owner' || profile?.role === 'accountant') {
@@ -130,8 +202,14 @@ export function ImportScreen() {
     try {
       const parsed = await parseWorkbookFile(file);
       setWorkbook(parsed);
-      setSheetIdx(0);
+      // Automatically skip README / intro sheets when selecting default tab
+      let startIdx = parsed.sheets.findIndex(
+        (s) => !s.name.toLowerCase().includes('readme') && !s.name.toLowerCase().includes('intro')
+      );
+      if (startIdx < 0) startIdx = 0;
+      setSheetIdx(startIdx);
       setHeaderRow(1);
+      autoMapSheet(parsed.sheets[startIdx], 1);
       setStep(2);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to parse workbook');
@@ -737,12 +815,36 @@ export function ImportScreen() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-bold text-slate-900">Excel Importer v1</h1>
+        <h1 className="text-xl font-bold text-slate-900">Import &amp; Quick Demo Setup</h1>
         <p className="text-xs text-slate-500">
-          Upload → Map columns → Preview &amp; flag errors → Confirm → Reconcile (repeatable with zero duplicates).
-          Phase 2 supports Cashbook, Parties, Attendance Grids (days 1–31), &amp; Subcontract History.
+          Load a complete showcase company in <b>1 click</b>, OR upload any Excel sheet (columns auto-detect automatically).
         </p>
       </div>
+
+      {/* 1-Click Demo Company Seeder Card */}
+      {(profile?.role === 'owner' || profile?.role === 'accountant') && (
+        <div className="card flex flex-wrap items-center justify-between gap-3 border-orange-300 bg-gradient-to-r from-orange-50 to-amber-50">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Sparkles className="h-4 w-4 text-orange-600" />
+              1-Click Demo Company: Shree Bharat Infra &amp; Roads Pvt. Ltd.
+            </div>
+            <p className="text-xs text-slate-600">
+              Skips manual Excel mapping &amp; populates <b>all modules instantly</b> (3 projects worth ₹52 Cr, 20 parties, Cashbook, Subcontracts, Fleet, HMP, RA Bills, plus 13 real red flags!).
+            </p>
+            {demoProgress && <p className="text-xs font-semibold text-orange-700">{demoProgress}</p>}
+          </div>
+          <button
+            type="button"
+            disabled={seedingDemo}
+            onClick={handleLoadDemoCompany}
+            className="btn-primary shrink-0"
+          >
+            <Sparkles className="h-4 w-4" />
+            {seedingDemo ? 'Loading Demo...' : demoAlreadyLoaded ? 'Demo Already Loaded' : 'Load Demo Company Now'}
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl bg-rose-50 p-3 text-xs font-medium text-rose-700">{errorMsg}</div>
@@ -806,7 +908,15 @@ export function ImportScreen() {
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600">Sheet</label>
-              <select value={sheetIdx} onChange={(e) => setSheetIdx(Number(e.target.value))} className="input-field">
+              <select
+                value={sheetIdx}
+                onChange={(e) => {
+                  const idx = Number(e.target.value);
+                  setSheetIdx(idx);
+                  if (workbook.sheets[idx]) autoMapSheet(workbook.sheets[idx], headerRow);
+                }}
+                className="input-field"
+              >
                 {workbook.sheets.map((s, idx) => (
                   <option key={s.name} value={idx}>
                     {s.name} ({s.rowCount} rows)
