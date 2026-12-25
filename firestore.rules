@@ -1,0 +1,2396 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Road Construction ERP (Phase 1 + Phase 2 + Phase 3 + Phase 4 + Phase 5)
+// ===============================================================
+//
+// Single-company, multi-project ERP on Cloud Firestore (Standard Edition).
+// No Cloud Storage / file uploads in Phase 1.
+//
+// Collection: users/{uid}
+//   - uid: string (required, immutable, must equal {uid})
+//   - email: string (required, valid email, <= 254 chars)
+//   - name: string (required, 1..100 chars)
+//   - phone: string | null (optional, <= 30 chars)
+//   - role: 'owner' | 'accountant' | 'plant' | 'munshi' | 'store' (required)
+//   - projectIds: list<string> (required, <= 100 items)
+//   - cashHolderId: string | null (optional, <= 128 chars)
+//   - lang: 'en' | 'hi' (required)
+//   - active: bool (required)
+//   - createdAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: settings/bootstrap
+//   - ownerUid: string (required, == request.auth.uid, immutable)
+//   - initializedAt: timestamp | ISO string (required, immutable)
+//   * Created once atomically with the first owner's users/{uid} doc.
+//   * Immutable forever (no update/delete).
+//
+// Collection: settings/company
+//   - companyName: string (required, 1..200 chars)
+//   - fyStartMonth: int (required, 1..12; typically 4 for Indian FY)
+//   - lockedUntilDate: string (required, '' or 'YYYY-MM-DD')
+//   - cashAlertThresholdPaise: int (required, >= 0, <= 1e12)
+//   - backdatedDaysThreshold: int (required, >= 0, <= 3650)
+//   - miscDemandVisibility: 'owner_only' | 'owner_accountant' (required)
+//   - updatedAt: timestamp | ISO string (required)
+//   - updatedBy: string (required, == request.auth.uid)
+//
+// Master Collections (soft-delete only; no hard delete):
+//   projects/{id}, parties/{id}, materials/{id},
+//   assets/{id}, cashHolders/{id}, aliases/{id}
+//   - id: string (required, immutable, == doc id)
+//   - deleted: bool (required; false on create)
+//   - updatedAt: timestamp | ISO string (required)
+//   - createdAt: timestamp | ISO string (optional, immutable)
+//   - createdBy: string (optional, immutable)
+//   - Common optional fields bounded for DoS protection; max 30 keys.
+//   * NOTE: Tighten to explicit hasOnlyAllowedFields(...) once Phase 1
+//     master TypeScript interfaces are finalized.
+//
+// Collection: cashEntries/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - holderId: string (required, 1..128 chars)
+//   - entryType: 'topup'|'expense'|'advance'|'payment'|'handover_out'|'handover_in'
+//   - amountPaise: int (required, > 0, <= 1e12)
+//   - mode: 'cash'|'upi'|'bank'|'cheque'
+//   - category: string (required, 1..100 chars)
+//   - costBucket: 'material'|'diesel'|'machine'|'labour'|'subcontract'|'overhead'|'misc_demand'|'transfer'
+//   - projectId?: string | null (<= 128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - partyId?: string | null (<= 128 chars)
+//   - counterpartHolderId?: string | null (<= 128 chars)
+//   - linkedRef?: string | null (<= 128 chars)
+//   - particular: string (required, 1..500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: partyLedger/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - partyId: string (required, 1..128 chars)
+//   - projectId?: string | null (<= 128 chars)
+//   - direction: 'earned_or_billed'|'paid_or_adv'
+//   - amountPaise: int (required, >= 0, <= 1e12)
+//   - sourceType: 'opening'|'cash_entry'|'manual_bill'|'manual_payment'|'import'|'attendance'|'subcontract'|'payment_run'|'fuel_purchase'|'machine_hire'|'procurement'|'rent_due' (immutable)
+//   - sourceId: string (required, immutable, 1..128 chars)
+//   - note: string (required, 0..500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: alerts/{id}
+//   - id: string (required, immutable, == {id})
+//   - resolved: bool (required; false on create)
+//   - createdAt: timestamp | ISO string (required, immutable)
+//   - Optional bounded alert fields (severity, date, projectId, message, etc.)
+//   - Only owner/accountant may resolve (resolved, resolvedBy, resolvedAt, resolvedNote, updatedAt).
+//
+// Collection: auditLogs/{id}
+//   - Strictly append-only (update/delete always denied, even for owner).
+//   - byUid: string (required, == request.auth.uid)
+//   - action: string (required, 1..80 chars)
+//   - Optional bounded metadata fields (entityType, entityId, before, after, diff, etc.)
+//
+// Collection: importBatches/{id}
+//   - id: string (required, immutable, == {id})
+//   - status: 'pending'|'preview'|'running'|'completed'|'failed'|'rolled_back'|'partial'
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - createdAt, updatedAt: timestamp | ISO string (required; createdAt immutable)
+//   - Optional bounded counters/errors/summary fields.
+//
+// Collections: summaryDaily/{id}, summaryBalances/{id}
+//   - Denormalized aggregate documents updated via writeBatch + increment().
+//   - Readable by all active authenticated users.
+//   - Writable (create/update) by active owner/accountant/munshi; no hard delete.
+//   * NOTE: Do NOT include misc_demand totals inside shared summaryDaily docs;
+//     store sensitive misc_demand aggregates separately if needed.
+//
+// Phase 2 Collections:
+//
+// Collection: subcontracts/{id}
+//   - id: string (required, immutable, == {id})
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - partyId: string (required, 1..128 chars)
+//   - workType: 'pcc'|'guard_wall'|'culvert'|'box_culvert'|'bridge'|'earthwork'|'marking'|'other'
+//   - description: string (required, 1..500 chars)
+//   - unit: 'ft'|'m'|'km'|'nos'|'lump'
+//   - currentRatePaise: int (required, 0..1e12)
+//   - rateHistory: list<SubcontractRateRevision> (required, <= 100 items)
+//   - startDate: string (required, 'YYYY-MM-DD')
+//   - status: 'active'|'completed'|'on_hold'
+//   - openingBalancePaise: int (required, -1e12..1e12)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: subcontractEntries/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - subcontractId: string (required, immutable, 1..128 chars)
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - partyId: string (required, 1..128 chars)
+//   - entryType: 'measurement'|'material_issue'|'material_return' (immutable)
+//   - fromChainageM?: number | null (-1e6..1e7)
+//   - toChainageM?: number | null (-1e6..1e7)
+//   - qtyScaled?: int | null (0..1e11)
+//   - widthMm?: int | null (0..1e7)
+//   - thicknessMm?: int | null (0..1e7)
+//   - unit?: string | null (<= 32 chars)
+//   - ratePaiseApplied?: int | null (0..1e12)
+//   - amountPaise?: int | null (0..1e12)
+//   - materialId?: string | null (<= 128 chars)
+//   - materialName?: string | null (<= 200 chars)
+//   - materialQtyScaled?: int | null (0..1e11)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: attendance/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, immutable, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - personId: string (required, immutable, 1..128 chars)
+//   - personName: string (required, 1..200 chars)
+//   - roleTag?: string | null (<= 80 chars)
+//   - status: 'P'|'H'|'A'
+//   - dayUnits: int in [0, 1, 2] (must match status: P=2, H=1, A=0)
+//   - wageRatePaise: int (required, 0..1e10)
+//   - wageEarnedPaise: int (required, 0..1e10)
+//   - khorakiPaise: int (required, 0..1e10)
+//   - workTag?: string | null (<= 120 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: paymentRuns/{id}
+//   - id: string (required, immutable, == {id})
+//   - weekLabel: string (required, 1..120 chars)
+//   - fromDate: string (required, 'YYYY-MM-DD', <= toDate)
+//   - toDate: string (required, 'YYYY-MM-DD')
+//   - paymentDate: string (required, 'YYYY-MM-DD')
+//   - projectIds: list<string> (required, <= 50 items)
+//   - status: 'draft'|'completed'
+//   - lines: list<PaymentRunLine> (required, <= 500 items)
+//   - totalPayablePaise: int (required, -1e12..1e12)
+//   - totalPaidPaise: int (required, 0..1e12)
+//   - notes?: string | null (<= 1000 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Phase 3 Collections:
+//
+// Collection: fuelPurchases/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - pumpPartyId: string (required, 1..128 chars)
+//   - pumpName?: string | null (<= 200 chars)
+//   - qtyMl: int (required, > 0, <= 100000000; max 100,000 L per slip)
+//   - ratePaisePerL: int (required, >= 0, <= 1000000)
+//   - amountPaise: int (required, > 0, <= 1e12)
+//   - paymentType: 'cash'|'credit'|'upi' (required)
+//   - paidFromHolderId?: string | null (<= 128 chars)
+//   - slipNo?: string | null (<= 80 chars)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: machineLogs/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - assetId: string (required, immutable, 1..128 chars)
+//   - assetCode?: string | null (<= 32 chars)
+//   - assetName?: string | null (<= 200 chars)
+//   - assetType?: string | null (<= 40 chars)
+//   - operatorPartyId?: string | null (<= 128 chars)
+//   - ownerPartyId?: string | null (<= 128 chars)
+//   - status: 'working'|'no_work'|'breakdown'|'servicing'|'travel' (required)
+//   - openReadingTenths?: int | null (>= 0, <= 1e9)
+//   - closeReadingTenths?: int | null (>= 0, <= 1e9)
+//   - runningMinutes: int (required, >= 0, <= 2880; max 48h per log entry)
+//   - dieselMl: int (required, >= 0, <= 10000000; max 10,000 L)
+//   - fioriTrips?: int | null (>= 0, <= 500)
+//   - fioriBagsPerTrip?: int | null (>= 0, <= 200)
+//   - fioriCementBags?: int | null (>= 0, <= 50000)
+//   - hireBasis?: 'hour'|'day'|'month'|'trip' | null
+//   - hireTrips?: int | null (>= 0, <= 500)
+//   - hireRatePaise?: int | null (>= 0, <= 1e12)
+//   - hireAmountPaise?: int | null (>= 0, <= 1e12)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Phase 4 Collections:
+//
+// Collection: procurements/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - partyId: string (required, 1..128 chars)
+//   - partyName?: string | null (<= 200 chars)
+//   - materialId: string (required, 1..128 chars)
+//   - materialName?: string | null (<= 200 chars)
+//   - challanOrRstNo?: string | null (<= 80 chars)
+//   - vehicleAssetId?: string | null (<= 128 chars)
+//   - vehicleCode?: string | null (<= 32 chars)
+//   - grossKg?: int | null (>= 0, <= 1e7)
+//   - tareKg?: int | null (>= 0, <= 1e7)
+//   - netKg?: int | null (>= 0, <= 1e7)
+//   - trips?: int | null (>= 0, <= 1000)
+//   - qtyScaled: int (required, > 0, <= 1e11)
+//   - unit: string (required, 1..32 chars)
+//   - ratePaise: int (required, >= 0, <= 1e12)
+//   - loadingPaise?: int | null (>= 0, <= 1e12)
+//   - amountPaise: int (required, >= 0, <= 1e12)
+//   - paidAmountPaise?: int | null (>= 0, <= 1e12)
+//   - paymentMode?: 'cash'|'upi'|'bank'|'cheque' | null
+//   - paidFromHolderId?: string | null (<= 128 chars)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: stockMovements/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - materialId: string (required, immutable, 1..128 chars)
+//   - materialName?: string | null (<= 200 chars)
+//   - direction: 'in'|'out'|'adjust' (required)
+//   - qtyScaled: int (required, -1e11..1e11)
+//   - unit: string (required, 1..32 chars)
+//   - ratePaise?: int | null (>= 0, <= 1e12)
+//   - amountPaise?: int | null (>= 0, <= 1e12)
+//   - refType: 'opening'|'purchase'|'issue'|'hmp'|'fiori'|'transfer_out'|'transfer_in'|'physical_count' (required, immutable)
+//   - refId: string (required, immutable, 1..128 chars)
+//   - subcontractId?: string | null (<= 128 chars)
+//   - assetId?: string | null (<= 128 chars)
+//   - partyId?: string | null (<= 128 chars)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: siteTransfers/{id}
+//   - id: string (required, immutable, == {id})
+//   - dateSent: string (required, 'YYYY-MM-DD')
+//   - fromProjectId: string (required, immutable, 1..128 chars)
+//   - fromSiteName?: string | null (<= 120 chars)
+//   - toProjectId: string (required, immutable, 1..128 chars)
+//   - toSiteName?: string | null (<= 120 chars)
+//   - itemType: 'material'|'tool' (required)
+//   - materialId?: string | null (<= 128 chars)
+//   - itemName: string (required, 1..200 chars)
+//   - qtyScaled: int (required, > 0, <= 1e11)
+//   - unit: string (required, 1..32 chars)
+//   - status: 'sent'|'confirmed'|'disputed' (required)
+//   - sentBy: string (required, immutable, 1..128 chars, == request.auth.uid on create)
+//   - confirmedDate?: string | null ('YYYY-MM-DD')
+//   - confirmedBy?: string | null (<= 128 chars)
+//   - remarks?: string | null (<= 500 chars)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: hmpLogs/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - mixType: 'BM'|'BC'|'other' (required)
+//   - bitumenOpenDrums: int (required, 0..100000)
+//   - bitumenRecDrums: int (required, 0..100000)
+//   - bitumenUsedDrums: int (required, 0..100000)
+//   - bitumenUsedKg: int (required, 0..1e7)
+//   - bitumenCloseDrums: int (required, -100000..100000)
+//   - physicalDrumCount?: int | null (0..100000)
+//   - aggUsedKg: int (required, 0..1e8)
+//   - mixProducedKg: int (required, 0..1e8)
+//   - batches: int (required, 0..10000)
+//   - plantMinutes: int (required, 0..1440)
+//   - breakdownMinutes: int (required, 0..1440)
+//   - plantDieselMl: int (required, 0..1e7)
+//   - burnerDieselMl: int (required, 0..1e7)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: dispatchTrips/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - vehicleAssetId?: string | null (<= 128 chars)
+//   - vehicleCode: string (required, 1..32 chars)
+//   - driverName?: string | null (<= 120 chars)
+//   - mixType: 'BM'|'BC'|'other' (required)
+//   - plantOutTime: string (required, <= 20 chars)
+//   - siteInTime?: string | null (<= 20 chars)
+//   - lengthMm?: int | null (0..1e8)
+//   - widthMm?: int | null (0..1e6)
+//   - thicknessMm?: int | null (0..1e5)
+//   - weightKg?: int | null (0..1e7)
+//   - dieselMl?: int | null (0..1e7)
+//   - hmpLogId?: string | null (<= 128 chars)
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - importMeta?: map | null (strict keys, bounded sizes)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Phase 5 Collections:
+//
+// Collection: boqItems/{id}
+//   - id: string (required, immutable, == {id})
+//   - projectId: string (required, 1..128 chars)
+//   - code: string (required, 1..64 chars)
+//   - description: string (required, 1..500 chars)
+//   - unit: string (required, 1..32 chars)
+//   - boqQtyScaled: int (required, >= 0, <= 1e11)
+//   - boqRatePaise: int (required, >= 0, <= 1e12)
+//   - executedQtyScaled?: int | null (>= 0, <= 1e11)
+//   - itemType: 'boq'|'extra'|'reduced'|'changed'|'non_boq' (required)
+//   - reason?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: dprEntries/{id}
+//   - id: string (required, immutable, == {id})
+//   - date: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - projectId: string (required, 1..128 chars)
+//   - siteId?: string | null (<= 128 chars)
+//   - layerOrWork: string (required, 1..120 chars)
+//   - fromChainageM?: number | null (-1e6..1e7)
+//   - toChainageM?: number | null (-1e6..1e7)
+//   - lengthMm: int (required, >= 0, <= 1e8)
+//   - widthMm?: int | null (>= 0, <= 1e6)
+//   - thicknessMm?: int | null (>= 0, <= 1e5)
+//   - materialSummary?: string | null (<= 500 chars)
+//   - machineSummary?: string | null (<= 500 chars)
+//   - ownStaffCount: int (required, >= 0, <= 10000)
+//   - hindrance?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: rentContracts/{id}
+//   - id: string (required, immutable, == {id})
+//   - projectId: string (required, 1..128 chars)
+//   - landlordPartyId: string (required, 1..128 chars)
+//   - landlordName?: string | null (<= 200 chars)
+//   - type: 'room'|'cement_store'|'plant_land'|'canteen' (required)
+//   - label: string (required, 1..200 chars)
+//   - monthlyRentPaise: int (required, >= 0, <= 1e11)
+//   - startDate: string (required, 'YYYY-MM-DD')
+//   - active: bool (required)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: rentDues/{id}
+//   - id: string (required, immutable, == {id})
+//   - contractId: string (required, 1..128 chars)
+//   - projectId: string (required, 1..128 chars)
+//   - landlordPartyId: string (required, 1..128 chars)
+//   - periodLabel: string (required, 1..60 chars)
+//   - dueDate: string (required, 'YYYY-MM-DD')
+//   - duePaise: int (required, >= 0, <= 1e11)
+//   - paidPaise: int (required, >= 0, <= 1e11)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// Collection: raBills/{id}
+//   - id: string (required, immutable, == {id})
+//   - projectId: string (required, 1..128 chars)
+//   - billNo: string (required, 1..80 chars)
+//   - billDate: string (required, 'YYYY-MM-DD')
+//   - fy: string (required, e.g. '2025-26')
+//   - grossPaise: int (required, >= 0, <= 1e12)
+//   - retentionPaise: int (required, >= 0, <= 1e12)
+//   - tdsPaise: int (required, >= 0, <= 1e12)
+//   - gstTdsPaise: int (required, >= 0, <= 1e12)
+//   - cessPaise: int (required, >= 0, <= 1e12)
+//   - otherDedPaise: int (required, >= 0, <= 1e12)
+//   - netPaise: int (required, >= 0, <= 1e12)
+//   - receivedPaise: int (required, >= 0, <= 1e12)
+//   - receivedDate?: string | null ('YYYY-MM-DD')
+//   - remarks?: string | null (<= 500 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid on create)
+//   - deleted: bool (required; false on create)
+//   - deletedReason?: string | null (<= 500 chars)
+//   - clientCreatedAt: timestamp | ISO string (required, immutable)
+//   - updatedAt: timestamp | ISO string (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth, Role & Settings Helpers
+    // (Firestore caches get()/exists() per document path, so all checks
+    //  across users/{uid} and settings/company count as at most 2 reads.)
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function bootstrapPath() {
+      return /databases/$(database)/documents/settings/bootstrap;
+    }
+
+    function companySettingsPath() {
+      return /databases/$(database)/documents/settings/company;
+    }
+
+    function callerDocExists() {
+      return isAuthenticated() && exists(userDocPath(request.auth.uid));
+    }
+
+    function callerData() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return callerDocExists() && callerData().active == true;
+    }
+
+    function hasActiveRole(role) {
+      return isActiveUser() && callerData().role == role;
+    }
+
+    function isActiveOwner() {
+      return hasActiveRole('owner');
+    }
+
+    function isActiveAccountant() {
+      return hasActiveRole('accountant');
+    }
+
+    function isActiveMunshi() {
+      return hasActiveRole('munshi');
+    }
+
+    function isActiveStore() {
+      return hasActiveRole('store');
+    }
+
+    function isActivePlant() {
+      return hasActiveRole('plant');
+    }
+
+    function companySettingsExists() {
+      return exists(companySettingsPath());
+    }
+
+    function companySettingsData() {
+      return get(companySettingsPath()).data;
+    }
+
+    // Fail-open ONLY when settings/company doesn't exist yet or lockedUntilDate == ''.
+    // When lockedUntilDate is set (YYYY-MM-DD), any date <= lockedUntilDate is locked.
+    function isPeriodLocked(dateStr) {
+      return companySettingsExists() &&
+        ('lockedUntilDate' in companySettingsData()) &&
+        companySettingsData().lockedUntilDate is string &&
+        companySettingsData().lockedUntilDate != '' &&
+        dateStr <= companySettingsData().lockedUntilDate;
+    }
+
+    // Fail-closed: if settings/company is missing, misc_demand defaults to owner_only.
+    function canAccessMiscDemand() {
+      return isActiveOwner() || (
+        isActiveAccountant() &&
+        companySettingsExists() &&
+        ('miscDemandVisibility' in companySettingsData()) &&
+        companySettingsData().miscDemandVisibility == 'owner_accountant'
+      );
+    }
+
+    function munshiOwnsProject(projectId) {
+      return projectId is string &&
+        projectId != '' &&
+        ('projectIds' in callerData()) &&
+        callerData().projectIds is list &&
+        projectId in callerData().projectIds;
+    }
+
+    function munshiOwnsHolder(holderId) {
+      return holderId is string &&
+        holderId != '' &&
+        ('cashHolderId' in callerData()) &&
+        callerData().cashHolderId is string &&
+        callerData().cashHolderId != '' &&
+        holderId == callerData().cashHolderId;
+    }
+
+    function munshiInCashScope(data) {
+      return (('projectId' in data) && munshiOwnsProject(data.projectId)) ||
+             munshiOwnsHolder(data.holderId);
+    }
+
+    // Munshi can record site expenses, advances, payments, and handovers,
+    // but cannot mint company cash 'topup' entries.
+    function isMunshiAllowedEntryType(entryType) {
+      return entryType in ['expense', 'advance', 'payment', 'handover_out', 'handover_in'];
+    }
+
+    // ===============================================================
+    // Generic Validation Helpers
+    // ===============================================================
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNullableInt(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalNullableNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidEmail(email) {
+      return isBoundedString(email, 5, 254) &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateYmd(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$");
+    }
+
+    function isValidFy(fyStr) {
+      return fyStr is string &&
+        fyStr.size() >= 4 &&
+        fyStr.size() <= 10 &&
+        fyStr.matches("^\\d{4}(-\\d{2}(\\d{2})?)?$");
+    }
+
+    function isTimestampOrIso(val) {
+      return val is timestamp || (
+        val is string &&
+        val.size() >= 10 &&
+        val.size() <= 40 &&
+        val.matches("^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?)?$")
+      );
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isValidUidOrIdList(listVal, maxSize) {
+      return isValidList(listVal, maxSize) &&
+        (listVal.size() == 0 || isBoundedString(listVal[0], 1, 128));
+    }
+
+    function isValidOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    function isValidImportMeta(data) {
+      return !('importMeta' in data) ||
+        data.importMeta == null ||
+        (data.importMeta is map &&
+         data.importMeta.keys().hasOnly([
+           'batchId', 'fileName', 'sourceFile', 'sheetName',
+           'rowNumber', 'rowIndex', 'importedAt', 'importedBy'
+         ]) &&
+         (!('batchId' in data.importMeta) || isBoundedString(data.importMeta.batchId, 1, 128)) &&
+         (!('fileName' in data.importMeta) || isOptionalNullableString(data.importMeta, 'fileName', 255)) &&
+         (!('sourceFile' in data.importMeta) || isOptionalNullableString(data.importMeta, 'sourceFile', 255)) &&
+         (!('sheetName' in data.importMeta) || isOptionalNullableString(data.importMeta, 'sheetName', 128)) &&
+         (!('rowNumber' in data.importMeta) || (data.importMeta.rowNumber is int && data.importMeta.rowNumber >= 0 && data.importMeta.rowNumber <= 1000000)) &&
+         (!('rowIndex' in data.importMeta) || (data.importMeta.rowIndex is int && data.importMeta.rowIndex >= 0 && data.importMeta.rowIndex <= 1000000)) &&
+         (!('importedAt' in data.importMeta) || isTimestampOrIso(data.importMeta.importedAt)) &&
+         (!('importedBy' in data.importMeta) || isBoundedString(data.importMeta.importedBy, 1, 128)));
+    }
+
+    // ===============================================================
+    // Domain Validators (ALWAYS called in both create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields([
+               'uid', 'email', 'name', 'phone', 'role', 'projectIds',
+               'cashHolderId', 'lang', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'uid', 'email', 'name', 'role', 'projectIds',
+               'lang', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             data.uid == uid &&
+             isBoundedString(data.uid, 1, 128) &&
+             isValidEmail(data.email) &&
+             isBoundedString(data.name, 1, 100) &&
+             isOptionalNullableString(data, 'phone', 30) &&
+             data.role in ['owner', 'accountant', 'plant', 'munshi', 'store'] &&
+             isValidUidOrIdList(data.projectIds, 100) &&
+             isOptionalNullableString(data, 'cashHolderId', 128) &&
+             data.lang in ['en', 'hi'] &&
+             data.active is bool &&
+             isTimestampOrIso(data.createdAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidBootstrap(data) {
+      return hasOnlyAllowedFields(['ownerUid', 'initializedAt']) &&
+             hasRequiredFields(['ownerUid', 'initializedAt']) &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isTimestampOrIso(data.initializedAt);
+    }
+
+    function isValidCompanySettings(data) {
+      return hasOnlyAllowedFields([
+               'companyName', 'fyStartMonth', 'lockedUntilDate',
+               'cashAlertThresholdPaise', 'backdatedDaysThreshold',
+               'miscDemandVisibility', 'updatedAt', 'updatedBy'
+             ]) &&
+             hasRequiredFields([
+               'companyName', 'fyStartMonth', 'lockedUntilDate',
+               'cashAlertThresholdPaise', 'backdatedDaysThreshold',
+               'miscDemandVisibility', 'updatedAt', 'updatedBy'
+             ]) &&
+             isBoundedString(data.companyName, 1, 200) &&
+             data.fyStartMonth is int && data.fyStartMonth >= 1 && data.fyStartMonth <= 12 &&
+             (data.lockedUntilDate == '' || isValidDateYmd(data.lockedUntilDate)) &&
+             data.cashAlertThresholdPaise is int && data.cashAlertThresholdPaise >= 0 && data.cashAlertThresholdPaise <= 1000000000000 &&
+             data.backdatedDaysThreshold is int && data.backdatedDaysThreshold >= 0 && data.backdatedDaysThreshold <= 3650 &&
+             data.miscDemandVisibility in ['owner_only', 'owner_accountant'] &&
+             isTimestampOrIso(data.updatedAt) &&
+             isBoundedString(data.updatedBy, 1, 128) &&
+             data.updatedBy == request.auth.uid;
+    }
+
+    function isValidMaster(data, docId) {
+      return hasRequiredFields(['id', 'deleted', 'updatedAt']) &&
+             data.keys().size() <= 30 &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             (!('name' in data) || isBoundedString(data.name, 1, 200)) &&
+             isOptionalNullableString(data, 'nameHi', 200) &&
+             isOptionalNullableString(data, 'code', 64) &&
+             isOptionalNullableString(data, 'notes', 2000) &&
+             isOptionalNullableString(data, 'phone', 30) &&
+             isOptionalNullableString(data, 'address', 500) &&
+             isOptionalNullableString(data, 'gstin', 20) &&
+             isOptionalNullableString(data, 'unit', 32) &&
+             isOptionalNullableString(data, 'status', 40) &&
+             (!('openingBalancePaise' in data) || (data.openingBalancePaise is int && data.openingBalancePaise >= -1000000000000 && data.openingBalancePaise <= 1000000000000)) &&
+             (!('createdAt' in data) || isTimestampOrIso(data.createdAt)) &&
+             (!('createdBy' in data) || isBoundedString(data.createdBy, 1, 128)) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidCashEntry(data, entryId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'holderId', 'entryType', 'amountPaise',
+               'mode', 'category', 'costBucket', 'projectId', 'siteId',
+               'partyId', 'counterpartHolderId', 'linkedRef', 'particular',
+               'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'holderId', 'entryType', 'amountPaise',
+               'mode', 'category', 'costBucket', 'particular',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == entryId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.holderId, 1, 128) &&
+             data.entryType in ['topup', 'expense', 'advance', 'payment', 'handover_out', 'handover_in'] &&
+             data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 1000000000000 &&
+             data.mode in ['cash', 'upi', 'bank', 'cheque'] &&
+             isBoundedString(data.category, 1, 100) &&
+             data.costBucket in ['material', 'diesel', 'machine', 'labour', 'subcontract', 'overhead', 'misc_demand', 'transfer'] &&
+             isOptionalNullableString(data, 'projectId', 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isOptionalNullableString(data, 'partyId', 128) &&
+             isOptionalNullableString(data, 'counterpartHolderId', 128) &&
+             isOptionalNullableString(data, 'linkedRef', 128) &&
+             isBoundedString(data.particular, 1, 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidPartyLedger(data, ledgerId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'partyId', 'projectId', 'direction',
+               'amountPaise', 'sourceType', 'sourceId', 'note',
+               'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'partyId', 'direction', 'amountPaise',
+               'sourceType', 'sourceId', 'note', 'createdBy',
+               'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == ledgerId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.partyId, 1, 128) &&
+             isOptionalNullableString(data, 'projectId', 128) &&
+             data.direction in ['earned_or_billed', 'paid_or_adv'] &&
+             data.amountPaise is int && data.amountPaise >= 0 && data.amountPaise <= 1000000000000 &&
+             data.sourceType in [
+               'opening', 'cash_entry', 'manual_bill', 'manual_payment',
+               'import', 'attendance', 'subcontract', 'payment_run',
+               'fuel_purchase', 'machine_hire', 'procurement', 'rent_due'
+             ] &&
+             isBoundedString(data.sourceId, 1, 128) &&
+             isBoundedString(data.note, 0, 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidAlert(data, alertId) {
+      return hasOnlyAllowedFields([
+               'id', 'type', 'severity', 'title', 'message', 'date',
+               'projectId', 'holderId', 'partyId', 'entityType', 'entityId',
+               'sourceType', 'sourceId', 'amountPaise', 'resolved',
+               'resolvedBy', 'resolvedAt', 'resolvedNote',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['id', 'resolved', 'createdAt']) &&
+             data.id == alertId &&
+             isBoundedString(data.id, 1, 128) &&
+             isOptionalNullableString(data, 'type', 64) &&
+             (!('severity' in data) || data.severity in ['low', 'medium', 'high', 'critical', 'info', 'warning']) &&
+             isOptionalNullableString(data, 'title', 200) &&
+             isOptionalNullableString(data, 'message', 1000) &&
+             (!('date' in data) || data.date == null || isValidDateYmd(data.date)) &&
+             isOptionalNullableString(data, 'projectId', 128) &&
+             isOptionalNullableString(data, 'holderId', 128) &&
+             isOptionalNullableString(data, 'partyId', 128) &&
+             isOptionalNullableString(data, 'entityType', 64) &&
+             isOptionalNullableString(data, 'entityId', 128) &&
+             isOptionalNullableString(data, 'sourceType', 64) &&
+             isOptionalNullableString(data, 'sourceId', 128) &&
+             (!('amountPaise' in data) || (data.amountPaise is int && data.amountPaise >= 0 && data.amountPaise <= 1000000000000)) &&
+             data.resolved is bool &&
+             isOptionalNullableString(data, 'resolvedBy', 128) &&
+             (!('resolvedAt' in data) || data.resolvedAt == null || isTimestampOrIso(data.resolvedAt)) &&
+             isOptionalNullableString(data, 'resolvedNote', 500) &&
+             isOptionalNullableString(data, 'createdBy', 128) &&
+             isTimestampOrIso(data.createdAt) &&
+             (!('updatedAt' in data) || isTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidAuditLog(data, logId) {
+      return hasOnlyAllowedFields([
+               'id', 'action', 'entityType', 'entityId', 'collection',
+               'docId', 'projectId', 'summary', 'before', 'after', 'diff',
+               'byUid', 'byName', 'byRole', 'reason', 'at', 'createdAt',
+               'timestamp', 'meta'
+             ]) &&
+             hasRequiredFields(['byUid', 'action']) &&
+             data.byUid == request.auth.uid &&
+             (!('id' in data) || (isBoundedString(data.id, 1, 128) && data.id == logId)) &&
+             isBoundedString(data.action, 1, 80) &&
+             isOptionalNullableString(data, 'entityType', 64) &&
+             isOptionalNullableString(data, 'entityId', 128) &&
+             isOptionalNullableString(data, 'collection', 64) &&
+             isOptionalNullableString(data, 'docId', 128) &&
+             isOptionalNullableString(data, 'projectId', 128) &&
+             isOptionalNullableString(data, 'summary', 500) &&
+             isValidOptionalMap(data, 'before', 30) &&
+             isValidOptionalMap(data, 'after', 30) &&
+             isValidOptionalMap(data, 'diff', 30) &&
+             isOptionalNullableString(data, 'byName', 100) &&
+             isOptionalNullableString(data, 'byRole', 32) &&
+             isOptionalNullableString(data, 'reason', 500) &&
+             (!('at' in data) || isTimestampOrIso(data.at)) &&
+             (!('createdAt' in data) || isTimestampOrIso(data.createdAt)) &&
+             (!('timestamp' in data) || isTimestampOrIso(data.timestamp)) &&
+             isValidOptionalMap(data, 'meta', 20);
+    }
+
+    function isValidImportBatch(data, batchId) {
+      return hasOnlyAllowedFields([
+               'id', 'fileName', 'sheetName', 'targetCollection', 'importType',
+               'status', 'totalRows', 'importedRows', 'skippedRows', 'errorRows',
+               'errors', 'summary', 'notes', 'createdBy', 'createdAt',
+               'updatedAt', 'completedAt', 'rolledBackAt', 'rolledBackBy'
+             ]) &&
+             hasRequiredFields(['id', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+             data.id == batchId &&
+             isBoundedString(data.id, 1, 128) &&
+             isOptionalNullableString(data, 'fileName', 255) &&
+             isOptionalNullableString(data, 'sheetName', 128) &&
+             isOptionalNullableString(data, 'targetCollection', 64) &&
+             isOptionalNullableString(data, 'importType', 64) &&
+             data.status in ['pending', 'preview', 'running', 'completed', 'failed', 'rolled_back', 'partial'] &&
+             (!('totalRows' in data) || (data.totalRows is int && data.totalRows >= 0 && data.totalRows <= 1000000)) &&
+             (!('importedRows' in data) || (data.importedRows is int && data.importedRows >= 0 && data.importedRows <= 1000000)) &&
+             (!('skippedRows' in data) || (data.skippedRows is int && data.skippedRows >= 0 && data.skippedRows <= 1000000)) &&
+             (!('errorRows' in data) || (data.errorRows is int && data.errorRows >= 0 && data.errorRows <= 1000000)) &&
+             (!('errors' in data) || isValidList(data.errors, 500)) &&
+             isValidOptionalMap(data, 'summary', 30) &&
+             isOptionalNullableString(data, 'notes', 1000) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             isTimestampOrIso(data.createdAt) &&
+             isTimestampOrIso(data.updatedAt) &&
+             (!('completedAt' in data) || data.completedAt == null || isTimestampOrIso(data.completedAt)) &&
+             (!('rolledBackAt' in data) || data.rolledBackAt == null || isTimestampOrIso(data.rolledBackAt)) &&
+             isOptionalNullableString(data, 'rolledBackBy', 128);
+    }
+
+    function isValidSummaryDoc(data, docId) {
+      return data.keys().size() <= 40 &&
+             (!('id' in data) || (isBoundedString(data.id, 1, 200) && data.id == docId)) &&
+             (!('date' in data) || data.date == null || isValidDateYmd(data.date)) &&
+             isOptionalNullableString(data, 'projectId', 128) &&
+             isOptionalNullableString(data, 'holderId', 128) &&
+             isOptionalNullableString(data, 'partyId', 128) &&
+             (!('updatedAt' in data) || isTimestampOrIso(data.updatedAt));
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 2 Domain Validators
+    // ---------------------------------------------------------------
+
+    function isValidRateRevision(item) {
+      return item is map &&
+             item.keys().hasOnly(['ratePaise', 'effectiveFrom', 'reason']) &&
+             item.keys().hasAll(['ratePaise', 'effectiveFrom']) &&
+             item.ratePaise is int && item.ratePaise >= 0 && item.ratePaise <= 1000000000000 &&
+             isValidDateYmd(item.effectiveFrom) &&
+             isOptionalNullableString(item, 'reason', 300);
+    }
+
+    function isValidSubcontract(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'projectId', 'siteId', 'partyId', 'workType',
+               'description', 'unit', 'currentRatePaise', 'rateHistory',
+               'startDate', 'status', 'openingBalancePaise',
+               'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'projectId', 'partyId', 'workType',
+               'description', 'unit', 'currentRatePaise', 'rateHistory',
+               'startDate', 'status', 'openingBalancePaise',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.partyId, 1, 128) &&
+             data.workType in ['pcc', 'guard_wall', 'culvert', 'box_culvert', 'bridge', 'earthwork', 'marking', 'other'] &&
+             isBoundedString(data.description, 1, 500) &&
+             data.unit in ['ft', 'm', 'km', 'nos', 'lump'] &&
+             data.currentRatePaise is int && data.currentRatePaise >= 0 && data.currentRatePaise <= 1000000000000 &&
+             isValidList(data.rateHistory, 100) &&
+             (data.rateHistory.size() == 0 || isValidRateRevision(data.rateHistory[0])) &&
+             isValidDateYmd(data.startDate) &&
+             data.status in ['active', 'completed', 'on_hold'] &&
+             data.openingBalancePaise is int && data.openingBalancePaise >= -1000000000000 && data.openingBalancePaise <= 1000000000000 &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidSubcontractEntry(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'subcontractId', 'projectId', 'siteId',
+               'partyId', 'entryType', 'fromChainageM', 'toChainageM',
+               'qtyScaled', 'widthMm', 'thicknessMm', 'unit',
+               'ratePaiseApplied', 'amountPaise', 'materialId',
+               'materialName', 'materialQtyScaled', 'remarks',
+               'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'subcontractId', 'projectId',
+               'partyId', 'entryType', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.subcontractId, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.partyId, 1, 128) &&
+             data.entryType in ['measurement', 'material_issue', 'material_return'] &&
+             isOptionalNullableNumber(data, 'fromChainageM', -1000000, 10000000) &&
+             isOptionalNullableNumber(data, 'toChainageM', -1000000, 10000000) &&
+             isOptionalNullableInt(data, 'qtyScaled', 0, 100000000000) &&
+             isOptionalNullableInt(data, 'widthMm', 0, 10000000) &&
+             isOptionalNullableInt(data, 'thicknessMm', 0, 10000000) &&
+             isOptionalNullableString(data, 'unit', 32) &&
+             isOptionalNullableInt(data, 'ratePaiseApplied', 0, 1000000000000) &&
+             isOptionalNullableInt(data, 'amountPaise', 0, 1000000000000) &&
+             isOptionalNullableString(data, 'materialId', 128) &&
+             isOptionalNullableString(data, 'materialName', 200) &&
+             isOptionalNullableInt(data, 'materialQtyScaled', 0, 100000000000) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidAttendance(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'personId',
+               'personName', 'roleTag', 'status', 'dayUnits',
+               'wageRatePaise', 'wageEarnedPaise', 'khorakiPaise', 'workTag',
+               'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'personId', 'personName',
+               'status', 'dayUnits', 'wageRatePaise', 'wageEarnedPaise',
+               'khorakiPaise', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.personId, 1, 128) &&
+             isBoundedString(data.personName, 1, 200) &&
+             isOptionalNullableString(data, 'roleTag', 80) &&
+             data.status in ['P', 'H', 'A'] &&
+             data.dayUnits is int && data.dayUnits in [0, 1, 2] &&
+             ((data.status == 'P' && data.dayUnits == 2) ||
+              (data.status == 'H' && data.dayUnits == 1) ||
+              (data.status == 'A' && data.dayUnits == 0)) &&
+             data.wageRatePaise is int && data.wageRatePaise >= 0 && data.wageRatePaise <= 10000000000 &&
+             data.wageEarnedPaise is int && data.wageEarnedPaise >= 0 && data.wageEarnedPaise <= 10000000000 &&
+             data.khorakiPaise is int && data.khorakiPaise >= 0 && data.khorakiPaise <= 10000000000 &&
+             isOptionalNullableString(data, 'workTag', 120) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidPaymentRunLine(item) {
+      return item is map &&
+             item.keys().hasOnly([
+               'partyId', 'partyName', 'partyType', 'oldDuePaise',
+               'weekEarnedPaise', 'weekAdvPaise', 'payablePaise',
+               'paidPaise', 'mode', 'holderId', 'carryForwardPaise', 'note'
+             ]) &&
+             item.keys().hasAll([
+               'partyId', 'partyName', 'payablePaise', 'paidPaise', 'mode'
+             ]) &&
+             isBoundedString(item.partyId, 1, 128) &&
+             isBoundedString(item.partyName, 1, 200) &&
+             isOptionalNullableString(item, 'partyType', 40) &&
+             isOptionalNullableInt(item, 'oldDuePaise', -1000000000000, 1000000000000) &&
+             isOptionalNullableInt(item, 'weekEarnedPaise', 0, 1000000000000) &&
+             isOptionalNullableInt(item, 'weekAdvPaise', 0, 1000000000000) &&
+             item.payablePaise is int && item.payablePaise >= -1000000000000 && item.payablePaise <= 1000000000000 &&
+             item.paidPaise is int && item.paidPaise >= 0 && item.paidPaise <= 1000000000000 &&
+             item.mode in ['cash', 'upi', 'bank', 'cheque'] &&
+             isOptionalNullableString(item, 'holderId', 128) &&
+             isOptionalNullableInt(item, 'carryForwardPaise', -1000000000000, 1000000000000) &&
+             isOptionalNullableString(item, 'note', 500);
+    }
+
+    function isValidPaymentRun(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'weekLabel', 'fromDate', 'toDate', 'paymentDate',
+               'projectIds', 'status', 'lines', 'totalPayablePaise',
+               'totalPaidPaise', 'notes', 'createdBy', 'deleted',
+               'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'weekLabel', 'fromDate', 'toDate', 'paymentDate',
+               'projectIds', 'status', 'lines', 'totalPayablePaise',
+               'totalPaidPaise', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.weekLabel, 1, 120) &&
+             isValidDateYmd(data.fromDate) &&
+             isValidDateYmd(data.toDate) &&
+             data.fromDate <= data.toDate &&
+             isValidDateYmd(data.paymentDate) &&
+             isValidUidOrIdList(data.projectIds, 50) &&
+             data.status in ['draft', 'completed'] &&
+             isValidList(data.lines, 500) &&
+             (data.lines.size() == 0 || isValidPaymentRunLine(data.lines[0])) &&
+             data.totalPayablePaise is int && data.totalPayablePaise >= -1000000000000 && data.totalPayablePaise <= 1000000000000 &&
+             data.totalPaidPaise is int && data.totalPaidPaise >= 0 && data.totalPaidPaise <= 1000000000000 &&
+             isOptionalNullableString(data, 'notes', 1000) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 3 Domain Validators
+    // ---------------------------------------------------------------
+
+    function isValidFuelPurchase(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'pumpPartyId',
+               'pumpName', 'qtyMl', 'ratePaisePerL', 'amountPaise',
+               'paymentType', 'paidFromHolderId', 'slipNo', 'remarks',
+               'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'pumpPartyId', 'qtyMl',
+               'ratePaisePerL', 'amountPaise', 'paymentType', 'createdBy',
+               'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.pumpPartyId, 1, 128) &&
+             isOptionalNullableString(data, 'pumpName', 200) &&
+             data.qtyMl is int && data.qtyMl > 0 && data.qtyMl <= 100000000 &&
+             data.ratePaisePerL is int && data.ratePaisePerL >= 0 && data.ratePaisePerL <= 1000000 &&
+             data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 1000000000000 &&
+             data.paymentType in ['cash', 'credit', 'upi'] &&
+             isOptionalNullableString(data, 'paidFromHolderId', 128) &&
+             isOptionalNullableString(data, 'slipNo', 80) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidMachineLog(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'assetId',
+               'assetCode', 'assetName', 'assetType', 'operatorPartyId',
+               'ownerPartyId', 'status', 'openReadingTenths',
+               'closeReadingTenths', 'runningMinutes', 'dieselMl',
+               'fioriTrips', 'fioriBagsPerTrip', 'fioriCementBags',
+               'hireBasis', 'hireTrips', 'hireRatePaise', 'hireAmountPaise',
+               'remarks', 'createdBy', 'deleted', 'deletedReason',
+               'importMeta', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'assetId', 'status',
+               'runningMinutes', 'dieselMl', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.assetId, 1, 128) &&
+             isOptionalNullableString(data, 'assetCode', 32) &&
+             isOptionalNullableString(data, 'assetName', 200) &&
+             isOptionalNullableString(data, 'assetType', 40) &&
+             isOptionalNullableString(data, 'operatorPartyId', 128) &&
+             isOptionalNullableString(data, 'ownerPartyId', 128) &&
+             data.status in ['working', 'no_work', 'breakdown', 'servicing', 'travel'] &&
+             isOptionalNullableInt(data, 'openReadingTenths', 0, 1000000000) &&
+             isOptionalNullableInt(data, 'closeReadingTenths', 0, 1000000000) &&
+             data.runningMinutes is int && data.runningMinutes >= 0 && data.runningMinutes <= 2880 &&
+             data.dieselMl is int && data.dieselMl >= 0 && data.dieselMl <= 10000000 &&
+             isOptionalNullableInt(data, 'fioriTrips', 0, 500) &&
+             isOptionalNullableInt(data, 'fioriBagsPerTrip', 0, 200) &&
+             isOptionalNullableInt(data, 'fioriCementBags', 0, 50000) &&
+             (!('hireBasis' in data) || data.hireBasis == null || data.hireBasis in ['hour', 'day', 'month', 'trip']) &&
+             isOptionalNullableInt(data, 'hireTrips', 0, 500) &&
+             isOptionalNullableInt(data, 'hireRatePaise', 0, 1000000000000) &&
+             isOptionalNullableInt(data, 'hireAmountPaise', 0, 1000000000000) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 4 Domain Validators
+    // ---------------------------------------------------------------
+
+    function isValidProcurement(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'partyId',
+               'partyName', 'materialId', 'materialName', 'challanOrRstNo',
+               'vehicleAssetId', 'vehicleCode', 'grossKg', 'tareKg', 'netKg',
+               'trips', 'qtyScaled', 'unit', 'ratePaise', 'loadingPaise',
+               'amountPaise', 'paidAmountPaise', 'paymentMode',
+               'paidFromHolderId', 'remarks', 'createdBy', 'deleted',
+               'deletedReason', 'importMeta', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'partyId', 'materialId',
+               'qtyScaled', 'unit', 'ratePaise', 'amountPaise', 'createdBy',
+               'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.partyId, 1, 128) &&
+             isOptionalNullableString(data, 'partyName', 200) &&
+             isBoundedString(data.materialId, 1, 128) &&
+             isOptionalNullableString(data, 'materialName', 200) &&
+             isOptionalNullableString(data, 'challanOrRstNo', 80) &&
+             isOptionalNullableString(data, 'vehicleAssetId', 128) &&
+             isOptionalNullableString(data, 'vehicleCode', 32) &&
+             isOptionalNullableInt(data, 'grossKg', 0, 10000000) &&
+             isOptionalNullableInt(data, 'tareKg', 0, 10000000) &&
+             isOptionalNullableInt(data, 'netKg', 0, 10000000) &&
+             isOptionalNullableInt(data, 'trips', 0, 1000) &&
+             data.qtyScaled is int && data.qtyScaled > 0 && data.qtyScaled <= 100000000000 &&
+             isBoundedString(data.unit, 1, 32) &&
+             data.ratePaise is int && data.ratePaise >= 0 && data.ratePaise <= 1000000000000 &&
+             isOptionalNullableInt(data, 'loadingPaise', 0, 1000000000000) &&
+             data.amountPaise is int && data.amountPaise >= 0 && data.amountPaise <= 1000000000000 &&
+             isOptionalNullableInt(data, 'paidAmountPaise', 0, 1000000000000) &&
+             (!('paymentMode' in data) || data.paymentMode == null || data.paymentMode in ['cash', 'upi', 'bank', 'cheque']) &&
+             isOptionalNullableString(data, 'paidFromHolderId', 128) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidStockMovement(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'materialId',
+               'materialName', 'direction', 'qtyScaled', 'unit', 'ratePaise',
+               'amountPaise', 'refType', 'refId', 'subcontractId', 'assetId',
+               'partyId', 'remarks', 'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'materialId', 'direction',
+               'qtyScaled', 'unit', 'refType', 'refId', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.materialId, 1, 128) &&
+             isOptionalNullableString(data, 'materialName', 200) &&
+             data.direction in ['in', 'out', 'adjust'] &&
+             data.qtyScaled is int && data.qtyScaled >= -100000000000 && data.qtyScaled <= 100000000000 &&
+             isBoundedString(data.unit, 1, 32) &&
+             isOptionalNullableInt(data, 'ratePaise', 0, 1000000000000) &&
+             isOptionalNullableInt(data, 'amountPaise', 0, 1000000000000) &&
+             data.refType in [
+               'opening', 'purchase', 'issue', 'hmp', 'fiori',
+               'transfer_out', 'transfer_in', 'physical_count'
+             ] &&
+             isBoundedString(data.refId, 1, 128) &&
+             isOptionalNullableString(data, 'subcontractId', 128) &&
+             isOptionalNullableString(data, 'assetId', 128) &&
+             isOptionalNullableString(data, 'partyId', 128) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidSiteTransfer(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'dateSent', 'fromProjectId', 'fromSiteName',
+               'toProjectId', 'toSiteName', 'itemType', 'materialId',
+               'itemName', 'qtyScaled', 'unit', 'status', 'sentBy',
+               'confirmedDate', 'confirmedBy', 'remarks', 'deleted',
+               'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'dateSent', 'fromProjectId', 'toProjectId', 'itemType',
+               'itemName', 'qtyScaled', 'unit', 'status', 'sentBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.dateSent) &&
+             isBoundedString(data.fromProjectId, 1, 128) &&
+             isOptionalNullableString(data, 'fromSiteName', 120) &&
+             isBoundedString(data.toProjectId, 1, 128) &&
+             isOptionalNullableString(data, 'toSiteName', 120) &&
+             data.itemType in ['material', 'tool'] &&
+             isOptionalNullableString(data, 'materialId', 128) &&
+             isBoundedString(data.itemName, 1, 200) &&
+             data.qtyScaled is int && data.qtyScaled > 0 && data.qtyScaled <= 100000000000 &&
+             isBoundedString(data.unit, 1, 32) &&
+             data.status in ['sent', 'confirmed', 'disputed'] &&
+             isBoundedString(data.sentBy, 1, 128) &&
+             (!('confirmedDate' in data) || data.confirmedDate == null || isValidDateYmd(data.confirmedDate)) &&
+             isOptionalNullableString(data, 'confirmedBy', 128) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidHmpLog(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'mixType', 'bitumenOpenDrums',
+               'bitumenRecDrums', 'bitumenUsedDrums', 'bitumenUsedKg',
+               'bitumenCloseDrums', 'physicalDrumCount', 'aggUsedKg',
+               'mixProducedKg', 'batches', 'plantMinutes', 'breakdownMinutes',
+               'plantDieselMl', 'burnerDieselMl', 'remarks', 'createdBy',
+               'deleted', 'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'mixType', 'bitumenOpenDrums',
+               'bitumenRecDrums', 'bitumenUsedDrums', 'bitumenUsedKg',
+               'bitumenCloseDrums', 'aggUsedKg', 'mixProducedKg', 'batches',
+               'plantMinutes', 'breakdownMinutes', 'plantDieselMl',
+               'burnerDieselMl', 'createdBy', 'deleted', 'clientCreatedAt',
+               'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             data.mixType in ['BM', 'BC', 'other'] &&
+             data.bitumenOpenDrums is int && data.bitumenOpenDrums >= 0 && data.bitumenOpenDrums <= 100000 &&
+             data.bitumenRecDrums is int && data.bitumenRecDrums >= 0 && data.bitumenRecDrums <= 100000 &&
+             data.bitumenUsedDrums is int && data.bitumenUsedDrums >= 0 && data.bitumenUsedDrums <= 100000 &&
+             data.bitumenUsedKg is int && data.bitumenUsedKg >= 0 && data.bitumenUsedKg <= 10000000 &&
+             data.bitumenCloseDrums is int && data.bitumenCloseDrums >= -100000 && data.bitumenCloseDrums <= 100000 &&
+             isOptionalNullableInt(data, 'physicalDrumCount', 0, 100000) &&
+             data.aggUsedKg is int && data.aggUsedKg >= 0 && data.aggUsedKg <= 100000000 &&
+             data.mixProducedKg is int && data.mixProducedKg >= 0 && data.mixProducedKg <= 100000000 &&
+             data.batches is int && data.batches >= 0 && data.batches <= 10000 &&
+             data.plantMinutes is int && data.plantMinutes >= 0 && data.plantMinutes <= 1440 &&
+             data.breakdownMinutes is int && data.breakdownMinutes >= 0 && data.breakdownMinutes <= 1440 &&
+             data.plantDieselMl is int && data.plantDieselMl >= 0 && data.plantDieselMl <= 10000000 &&
+             data.burnerDieselMl is int && data.burnerDieselMl >= 0 && data.burnerDieselMl <= 10000000 &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidDispatchTrip(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'vehicleAssetId', 'vehicleCode',
+               'driverName', 'mixType', 'plantOutTime', 'siteInTime', 'lengthMm',
+               'widthMm', 'thicknessMm', 'weightKg', 'dieselMl', 'hmpLogId',
+               'remarks', 'createdBy', 'deleted', 'deletedReason', 'importMeta',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'vehicleCode', 'mixType',
+               'plantOutTime', 'createdBy', 'deleted', 'clientCreatedAt',
+               'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'vehicleAssetId', 128) &&
+             isBoundedString(data.vehicleCode, 1, 32) &&
+             isOptionalNullableString(data, 'driverName', 120) &&
+             data.mixType in ['BM', 'BC', 'other'] &&
+             isBoundedString(data.plantOutTime, 0, 20) &&
+             isOptionalNullableString(data, 'siteInTime', 20) &&
+             isOptionalNullableInt(data, 'lengthMm', 0, 100000000) &&
+             isOptionalNullableInt(data, 'widthMm', 0, 1000000) &&
+             isOptionalNullableInt(data, 'thicknessMm', 0, 100000) &&
+             isOptionalNullableInt(data, 'weightKg', 0, 10000000) &&
+             isOptionalNullableInt(data, 'dieselMl', 0, 10000000) &&
+             isOptionalNullableString(data, 'hmpLogId', 128) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isValidImportMeta(data) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 5 Domain Validators
+    // ---------------------------------------------------------------
+
+    function isValidBoqItem(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'projectId', 'code', 'description', 'unit',
+               'boqQtyScaled', 'boqRatePaise', 'executedQtyScaled',
+               'itemType', 'reason', 'createdBy', 'deleted',
+               'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'projectId', 'code', 'description', 'unit',
+               'boqQtyScaled', 'boqRatePaise', 'itemType',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isBoundedString(data.code, 1, 64) &&
+             isBoundedString(data.description, 1, 500) &&
+             isBoundedString(data.unit, 1, 32) &&
+             data.boqQtyScaled is int && data.boqQtyScaled >= 0 && data.boqQtyScaled <= 100000000000 &&
+             data.boqRatePaise is int && data.boqRatePaise >= 0 && data.boqRatePaise <= 1000000000000 &&
+             isOptionalNullableInt(data, 'executedQtyScaled', 0, 100000000000) &&
+             data.itemType in ['boq', 'extra', 'reduced', 'changed', 'non_boq'] &&
+             isOptionalNullableString(data, 'reason', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidDprEntry(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'date', 'fy', 'projectId', 'siteId', 'layerOrWork',
+               'fromChainageM', 'toChainageM', 'lengthMm', 'widthMm',
+               'thicknessMm', 'materialSummary', 'machineSummary',
+               'ownStaffCount', 'hindrance', 'createdBy', 'deleted',
+               'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'date', 'fy', 'projectId', 'layerOrWork',
+               'lengthMm', 'ownStaffCount', 'createdBy', 'deleted',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isValidDateYmd(data.date) &&
+             isValidFy(data.fy) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isOptionalNullableString(data, 'siteId', 128) &&
+             isBoundedString(data.layerOrWork, 1, 120) &&
+             isOptionalNullableNumber(data, 'fromChainageM', -1000000, 10000000) &&
+             isOptionalNullableNumber(data, 'toChainageM', -1000000, 10000000) &&
+             data.lengthMm is int && data.lengthMm >= 0 && data.lengthMm <= 100000000 &&
+             isOptionalNullableInt(data, 'widthMm', 0, 1000000) &&
+             isOptionalNullableInt(data, 'thicknessMm', 0, 100000) &&
+             isOptionalNullableString(data, 'materialSummary', 500) &&
+             isOptionalNullableString(data, 'machineSummary', 500) &&
+             data.ownStaffCount is int && data.ownStaffCount >= 0 && data.ownStaffCount <= 10000 &&
+             isOptionalNullableString(data, 'hindrance', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidRentContract(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'projectId', 'landlordPartyId', 'landlordName',
+               'type', 'label', 'monthlyRentPaise', 'startDate', 'active',
+               'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'projectId', 'landlordPartyId', 'type', 'label',
+               'monthlyRentPaise', 'startDate', 'active',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isBoundedString(data.landlordPartyId, 1, 128) &&
+             isOptionalNullableString(data, 'landlordName', 200) &&
+             data.type in ['room', 'cement_store', 'plant_land', 'canteen'] &&
+             isBoundedString(data.label, 1, 200) &&
+             data.monthlyRentPaise is int && data.monthlyRentPaise >= 0 && data.monthlyRentPaise <= 100000000000 &&
+             isValidDateYmd(data.startDate) &&
+             data.active is bool &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidRentDue(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'contractId', 'projectId', 'landlordPartyId',
+               'periodLabel', 'dueDate', 'duePaise', 'paidPaise',
+               'createdBy', 'deleted', 'deletedReason',
+               'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'contractId', 'projectId', 'landlordPartyId',
+               'periodLabel', 'dueDate', 'duePaise', 'paidPaise',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.contractId, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isBoundedString(data.landlordPartyId, 1, 128) &&
+             isBoundedString(data.periodLabel, 1, 60) &&
+             isValidDateYmd(data.dueDate) &&
+             data.duePaise is int && data.duePaise >= 0 && data.duePaise <= 100000000000 &&
+             data.paidPaise is int && data.paidPaise >= 0 && data.paidPaise <= 100000000000 &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidRaBill(data, docId) {
+      return hasOnlyAllowedFields([
+               'id', 'projectId', 'billNo', 'billDate', 'fy',
+               'grossPaise', 'retentionPaise', 'tdsPaise', 'gstTdsPaise',
+               'cessPaise', 'otherDedPaise', 'netPaise', 'receivedPaise',
+               'receivedDate', 'remarks', 'createdBy', 'deleted',
+               'deletedReason', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'id', 'projectId', 'billNo', 'billDate', 'fy',
+               'grossPaise', 'retentionPaise', 'tdsPaise', 'gstTdsPaise',
+               'cessPaise', 'otherDedPaise', 'netPaise', 'receivedPaise',
+               'createdBy', 'deleted', 'clientCreatedAt', 'updatedAt'
+             ]) &&
+             data.id == docId &&
+             isBoundedString(data.id, 1, 128) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             isBoundedString(data.billNo, 1, 80) &&
+             isValidDateYmd(data.billDate) &&
+             isValidFy(data.fy) &&
+             data.grossPaise is int && data.grossPaise >= 0 && data.grossPaise <= 1000000000000 &&
+             data.retentionPaise is int && data.retentionPaise >= 0 && data.retentionPaise <= 1000000000000 &&
+             data.tdsPaise is int && data.tdsPaise >= 0 && data.tdsPaise <= 1000000000000 &&
+             data.gstTdsPaise is int && data.gstTdsPaise >= 0 && data.gstTdsPaise <= 1000000000000 &&
+             data.cessPaise is int && data.cessPaise >= 0 && data.cessPaise <= 1000000000000 &&
+             data.otherDedPaise is int && data.otherDedPaise >= 0 && data.otherDedPaise <= 1000000000000 &&
+             data.netPaise is int && data.netPaise >= 0 && data.netPaise <= 1000000000000 &&
+             data.receivedPaise is int && data.receivedPaise >= 0 && data.receivedPaise <= 1000000000000 &&
+             (!('receivedDate' in data) || data.receivedDate == null || isValidDateYmd(data.receivedDate)) &&
+             isOptionalNullableString(data, 'remarks', 500) &&
+             isBoundedString(data.createdBy, 1, 128) &&
+             data.deleted is bool &&
+             isOptionalNullableString(data, 'deletedReason', 500) &&
+             isTimestampOrIso(data.clientCreatedAt) &&
+             isTimestampOrIso(data.updatedAt);
+    }
+    // ===============================================================
+
+    // 1. users/{uid} — Strict PII protection; atomic first-owner bootstrap
+    match /users/{uid} {
+      allow read: if isSelf(uid) || isActiveOwner();
+
+      allow create: if isValidUser(request.resource.data, uid) && (
+        // Case A: First-owner bootstrap (atomic batch with settings/bootstrap)
+        (isSelf(uid) &&
+         request.resource.data.role == 'owner' &&
+         request.resource.data.active == true &&
+         !exists(bootstrapPath()) &&
+         existsAfter(bootstrapPath()) &&
+         getAfter(bootstrapPath()).data.ownerUid == request.auth.uid) ||
+        // Case B: Self-signup pending owner activation (cannot self-promote)
+        (isSelf(uid) &&
+         request.resource.data.role == 'munshi' &&
+         request.resource.data.active == false &&
+         request.resource.data.projectIds.size() == 0 &&
+         (!('cashHolderId' in request.resource.data) ||
+          request.resource.data.cashHolderId == null ||
+          request.resource.data.cashHolderId == '')) ||
+        // Case C: Active owner creates/invites another user profile
+        isActiveOwner()
+      );
+
+      allow update: if isValidUser(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']) && (
+          // Self-update restricted strictly to non-privileged profile fields
+          (isSelf(uid) &&
+           request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['name', 'phone', 'lang', 'updatedAt'])) ||
+          // Active owner manages roles/activation/assignments
+          (isActiveOwner() &&
+           (uid != request.auth.uid ||
+            (request.resource.data.role == 'owner' &&
+             request.resource.data.active == true)))
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. settings/bootstrap & settings/company
+    match /settings/bootstrap {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+        !exists(bootstrapPath()) &&
+        isValidBootstrap(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        existsAfter(userDocPath(request.auth.uid)) &&
+        getAfter(userDocPath(request.auth.uid)).data.role == 'owner' &&
+        getAfter(userDocPath(request.auth.uid)).data.active == true;
+
+      allow update, delete: if false;
+    }
+
+    match /settings/company {
+      allow read: if isActiveUser();
+
+      allow create, update: if isActiveOwner() &&
+        isValidCompanySettings(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // 3. Master Collections (soft-delete only; owner & accountant write)
+    match /projects/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    match /parties/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    match /materials/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    match /assets/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    match /cashHolders/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    match /aliases/{docId} {
+      allow read: if isActiveUser();
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        request.resource.data.deleted == false;
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidMaster(request.resource.data, docId) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
+      allow delete: if false;
+    }
+
+    // 4. cashEntries/{entryId} — Period lock, MISC_DEMAND visibility & munshi scoping
+    match /cashEntries/{entryId} {
+      allow read: if isActiveOwner() ||
+        (isActiveAccountant() &&
+         (resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
+        (isActiveMunshi() &&
+         resource.data.costBucket != 'misc_demand' &&
+         munshiInCashScope(resource.data));
+
+      allow create: if isValidCashEntry(request.resource.data, entryId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           request.resource.data.costBucket != 'misc_demand' &&
+           munshiInCashScope(request.resource.data) &&
+           isMunshiAllowedEntryType(request.resource.data.entryType)) ||
+          (isActiveStore() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           request.resource.data.entryType == 'expense' &&
+           request.resource.data.costBucket in ['diesel', 'material'] &&
+           request.resource.data.mode in ['cash', 'upi'])
+        );
+
+      allow update: if isValidCashEntry(request.resource.data, entryId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           (resource.data.costBucket != 'misc_demand' || canAccessMiscDemand()) &&
+           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           resource.data.costBucket != 'misc_demand' &&
+           request.resource.data.costBucket != 'misc_demand' &&
+           munshiInCashScope(resource.data) &&
+           munshiInCashScope(request.resource.data) &&
+           isMunshiAllowedEntryType(request.resource.data.entryType))
+        );
+
+      allow delete: if false;
+    }
+
+    // 5. partyLedger/{ledgerId} — Period lock & munshi project scoping
+    match /partyLedger/{ledgerId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidPartyLedger(request.resource.data, ledgerId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveStore() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           request.resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement']) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           request.resource.data.sourceType in [
+             'cash_entry', 'attendance', 'subcontract', 'fuel_purchase', 'machine_hire', 'procurement'
+           ] &&
+           ('projectId' in request.resource.data) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidPartyLedger(request.resource.data, ledgerId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'sourceType', 'sourceId']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveStore() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement']) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           resource.data.sourceType in [
+             'cash_entry', 'attendance', 'subcontract', 'fuel_purchase', 'machine_hire', 'procurement'
+           ] &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           ('projectId' in request.resource.data) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 6. alerts/{alertId}
+    match /alerts/{alertId} {
+      allow read: if isActiveUser();
+
+      allow create: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
+        isValidAlert(request.resource.data, alertId) &&
+        request.resource.data.resolved == false &&
+        (!('createdBy' in request.resource.data) ||
+         request.resource.data.createdBy == request.auth.uid);
+
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidAlert(request.resource.data, alertId) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['resolved', 'resolvedBy', 'resolvedAt', 'resolvedNote', 'updatedAt']) &&
+        (!('resolvedBy' in request.resource.data) ||
+         request.resource.data.resolvedBy == null ||
+         request.resource.data.resolvedBy == request.auth.uid);
+
+      allow delete: if false;
+    }
+
+    // 7. auditLogs/{logId} — Strictly append-only
+    match /auditLogs/{logId} {
+      allow read: if isActiveOwner() || isActiveAccountant();
+
+      allow create: if isActiveUser() &&
+        isValidAuditLog(request.resource.data, logId);
+
+      allow update, delete: if false;
+    }
+
+    // 8. importBatches/{batchId}
+    match /importBatches/{batchId} {
+      allow read: if isActiveOwner() || isActiveAccountant();
+
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidImportBatch(request.resource.data, batchId) &&
+        request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidImportBatch(request.resource.data, batchId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'createdAt']);
+
+      allow delete: if false;
+    }
+
+    // 9. Denormalized summary collections (supports writeBatch + increment())
+    match /summaryDaily/{docId} {
+      allow read: if isActiveUser();
+      allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
+        isValidSummaryDoc(request.resource.data, docId);
+      allow delete: if false;
+    }
+
+    match /summaryBalances/{docId} {
+      allow read: if isActiveUser();
+      allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
+        isValidSummaryDoc(request.resource.data, docId);
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 2 Collections
+    // ---------------------------------------------------------------
+
+    // 10. subcontracts/{subcontractId} — Subcontractor Work Orders
+    match /subcontracts/{subcontractId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() && munshiOwnsProject(resource.data.projectId)) ||
+        hasActiveRole('plant') ||
+        hasActiveRole('store');
+
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidSubcontract(request.resource.data, subcontractId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false;
+
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidSubcontract(request.resource.data, subcontractId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 11. subcontractEntries/{entryId} — Measurements, Material Issues & Returns
+    match /subcontractEntries/{entryId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        hasActiveRole('store') ||
+        (isActiveMunshi() && munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidSubcontractEntry(request.resource.data, entryId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidSubcontractEntry(request.resource.data, entryId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'subcontractId', 'entryType']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 12. attendance/{attendanceId} — Own staff & direct day labour
+    match /attendance/{attendanceId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() && munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidAttendance(request.resource.data, attendanceId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidAttendance(request.resource.data, attendanceId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'personId', 'date']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 13. paymentRuns/{runId} — Weekly payment run sheets (owner & accountant only)
+    match /paymentRuns/{runId} {
+      allow read: if isActiveOwner() || isActiveAccountant();
+
+      allow create: if isValidPaymentRun(request.resource.data, runId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.paymentDate))
+        );
+
+      allow update: if isValidPaymentRun(request.resource.data, runId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.paymentDate) &&
+           !isPeriodLocked(request.resource.data.paymentDate))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 3 Collections
+    // ---------------------------------------------------------------
+
+    // 14. fuelPurchases/{purchaseId} — Diesel pump purchases (cash/credit/UPI)
+    match /fuelPurchases/{purchaseId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActiveStore() ||
+        isActivePlant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidFuelPurchase(request.resource.data, purchaseId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidFuelPurchase(request.resource.data, purchaseId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 15. machineLogs/{logId} — Daily plant/machine/vehicle/Fiori/hire log & diesel issue
+    match /machineLogs/{logId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActiveStore() ||
+        isActivePlant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidMachineLog(request.resource.data, logId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore() || isActivePlant()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidMachineLog(request.resource.data, logId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'assetId']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore() || isActivePlant()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 4 Collections
+    // ---------------------------------------------------------------
+
+    // 16. procurements/{procurementId} — Weighbridge aggregate, sand, cement, steel, bitumen
+    match /procurements/{procurementId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActiveStore() ||
+        isActivePlant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidProcurement(request.resource.data, procurementId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidProcurement(request.resource.data, procurementId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 17. stockMovements/{movementId} — Ledger-style stock movements (always calculated)
+    match /stockMovements/{movementId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActiveStore() ||
+        isActivePlant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if isValidStockMovement(request.resource.data, movementId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore() || isActivePlant()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidStockMovement(request.resource.data, movementId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt', 'materialId', 'refType', 'refId']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActiveStore() || isActivePlant()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 18. siteTransfers/{transferId} — Two-step Send -> Confirm between sites/projects
+    match /siteTransfers/{transferId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        isActiveStore() ||
+        isActivePlant() ||
+        (isActiveMunshi() &&
+         (munshiOwnsProject(resource.data.fromProjectId) ||
+          munshiOwnsProject(resource.data.toProjectId)));
+
+      allow create: if isValidSiteTransfer(request.resource.data, transferId) &&
+        request.resource.data.sentBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          isActiveAccountant() ||
+          isActiveStore() ||
+          isActivePlant() ||
+          (isActiveMunshi() &&
+           (munshiOwnsProject(request.resource.data.fromProjectId) ||
+            munshiOwnsProject(request.resource.data.toProjectId)))
+        );
+
+      allow update: if isValidSiteTransfer(request.resource.data, transferId) &&
+        areImmutableFieldsUnchanged(['id', 'sentBy', 'clientCreatedAt', 'fromProjectId', 'toProjectId']) && (
+          isActiveOwner() ||
+          isActiveAccountant() ||
+          isActiveStore() ||
+          isActivePlant() ||
+          (isActiveMunshi() &&
+           (munshiOwnsProject(resource.data.fromProjectId) ||
+            munshiOwnsProject(resource.data.toProjectId)))
+        );
+
+      allow delete: if false;
+    }
+
+    // 19. hmpLogs/{logId} — Hot Mix Plant daily log (NO JMF)
+    match /hmpLogs/{logId} {
+      allow read: if isActiveUser();
+
+      allow create: if isValidHmpLog(request.resource.data, logId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(request.resource.data.date))
+        );
+
+      allow update: if isValidHmpLog(request.resource.data, logId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date))
+        );
+
+      allow delete: if false;
+    }
+
+    // 20. dispatchTrips/{tripId} — Plant-out -> Site-in -> Length laid
+    match /dispatchTrips/{tripId} {
+      allow read: if isActiveUser();
+
+      allow create: if isValidDispatchTrip(request.resource.data, tripId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidDispatchTrip(request.resource.data, tripId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Phase 5 Collections
+    // ---------------------------------------------------------------
+
+    // 21. boqItems/{boqItemId} — Optional BOQ / extra / reduced / changed / non-BOQ items
+    match /boqItems/{boqItemId} {
+      allow read: if isActiveUser();
+
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidBoqItem(request.resource.data, boqItemId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false;
+
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidBoqItem(request.resource.data, boqItemId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 22. dprEntries/{dprEntryId} — Daily Progress Report (data only, zero photos)
+    match /dprEntries/{dprEntryId} {
+      allow read: if isActiveUser();
+
+      allow create: if isValidDprEntry(request.resource.data, dprEntryId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow update: if isValidDprEntry(request.resource.data, dprEntryId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          ((isActiveAccountant() || isActivePlant() || isActiveStore()) &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date)) ||
+          (isActiveMunshi() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           munshiOwnsProject(request.resource.data.projectId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 23. rentContracts/{contractId} — Room, cement store, plant land, canteen contracts
+    match /rentContracts/{contractId} {
+      allow read: if isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() &&
+         ('projectId' in resource.data) &&
+         munshiOwnsProject(resource.data.projectId));
+
+      allow create: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidRentContract(request.resource.data, contractId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false;
+
+      allow update: if (isActiveOwner() || isActiveAccountant()) &&
+        isValidRentContract(request.resource.data, contractId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 24. rentDues/{dueId} — Monthly recurring rent dues
+    match /rentDues/{dueId} {
+      allow read: if isActiveOwner() || isActiveAccountant();
+
+      allow create: if isValidRentDue(request.resource.data, dueId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.dueDate))
+        );
+
+      allow update: if isValidRentDue(request.resource.data, dueId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.dueDate) &&
+           !isPeriodLocked(request.resource.data.dueDate))
+        );
+
+      allow delete: if false;
+    }
+
+    // 25. raBills/{billId} — Running Account billing (owner & accountant only)
+    match /raBills/{billId} {
+      allow read: if isActiveOwner() || isActiveAccountant();
+
+      allow create: if isValidRaBill(request.resource.data, billId) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.deleted == false && (
+          isActiveOwner() ||
+          (isActiveAccountant() && !isPeriodLocked(request.resource.data.billDate))
+        );
+
+      allow update: if isValidRaBill(request.resource.data, billId) &&
+        areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']) && (
+          isActiveOwner() ||
+          (isActiveAccountant() &&
+           !isPeriodLocked(resource.data.billDate) &&
+           !isPeriodLocked(request.resource.data.billDate))
+        );
+
+      allow delete: if false;
+    }
+
+    // 26. Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

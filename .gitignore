@@ -1,0 +1,17 @@
+# Dependencies & build
+node_modules/
+dist/
+.vite/
+tsconfig.tsbuildinfo
+
+# Local secrets & Firebase credentials (NEVER commit!)
+.env
+.env.local
+.env.*.local
+.firebaserc
+firebase-debug.log*
+firestore-debug.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
