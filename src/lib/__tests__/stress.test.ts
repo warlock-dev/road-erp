@@ -1,8 +1,31 @@
 import { describe, it, expect } from 'vitest';
+import { serverTimestamp, increment, FieldValue } from 'firebase/firestore';
 import { toPaise, parseStrictRupeeInput, formatINR } from '../money';
 import { parseExcelDate } from '../dates';
+import { cleanUndefined } from '../firestoreService';
 
 describe('Stress audit regression tests', () => {
+  it('preserves Firestore FieldValue instances (serverTimestamp & increment) in cleanUndefined', () => {
+    const ts = serverTimestamp();
+    const inc = increment(500);
+    const cleaned = cleanUndefined({
+      name: 'Test',
+      dropMe: undefined,
+      nested: { keep: 'ok', drop: undefined, ts },
+      createdAt: ts,
+      delta: inc,
+      dt: new Date('2025-01-01T00:00:00Z'),
+    });
+    expect('dropMe' in cleaned).toBe(false);
+    expect('drop' in cleaned.nested).toBe(false);
+    expect(cleaned.createdAt).toBe(ts);
+    expect(cleaned.createdAt instanceof FieldValue).toBe(true);
+    expect(cleaned.delta).toBe(inc);
+    expect(cleaned.delta instanceof FieldValue).toBe(true);
+    expect(cleaned.nested.ts).toBe(ts);
+    expect(cleaned.dt instanceof Date).toBe(true);
+  });
+
   it('avoids IEEE-754 float rounding bugs and -0 in money helpers', () => {
     expect(toPaise('1.005')).toBe(101); // previously Math.round(1.005 * 100) === 100!
     expect(toPaise(1.005)).toBe(101);

@@ -61,11 +61,17 @@ function requireDb() {
 }
 
 /**
- * Strips `undefined` keys recursively because Firestore rejects `undefined` values.
+ * Strips `undefined` keys recursively ONLY inside plain objects & arrays.
+ * Preserves Firebase FieldValue instances (serverTimestamp(), increment(), deleteField()),
+ * Date, Timestamp, and any other class instances intact!
  */
-function cleanUndefined<T>(obj: T): T {
+export function cleanUndefined<T>(obj: T): T {
   if (obj === null || obj === undefined || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map(cleanUndefined) as unknown as T;
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    return obj;
+  }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
     if (v !== undefined) {
