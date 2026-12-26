@@ -390,7 +390,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const loadProfile = async (user: User) => {
+  const loadProfile = useCallback(async (user: User) => {
     try {
       setAuthError(null);
       const p = await ensureUserProfile(
@@ -407,7 +407,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       console.error('Failed loading user profile:', err);
       setAuthError(err instanceof Error ? err.message : 'Failed to load profile');
     }
-  };
+  }, [setLang]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -814,88 +814,232 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const hasPendingWrites = queuedWriteCount > 0 || Object.values(pendingMap).some(Boolean);
   const fromCache = Object.values(cacheMap).some(Boolean);
 
-  const switchLang = (lang: Lang) => {
-    setLang(lang);
-    if (authUser && profile) {
-      updateOwnLanguage(authUser.uid, lang).catch(() => {});
-    }
-  };
+  const switchLang = useCallback(
+    (lang: Lang) => {
+      setLang(lang);
+      if (authUser && profile) {
+        updateOwnLanguage(authUser.uid, lang).catch(() => {});
+      }
+    },
+    [authUser, profile, setLang]
+  );
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     clearAllData();
     if (auth) await fbSignOut(auth);
-  };
+  }, []);
 
-  const clearSyncError = () => setSyncError(null);
-  const setPendingSignupName = (name: string) => {
+  const clearSyncError = useCallback(() => setSyncError(null), []);
+  const setPendingSignupName = useCallback((name: string) => {
     pendingSignupNameRef.current = name.trim().slice(0, 100);
-  };
+  }, []);
 
-  const refreshProfile = async () => {
+  const refreshProfile = useCallback(async () => {
     if (authUser) await loadProfile(authUser);
-  };
+  }, [authUser, loadProfile]);
+
+  // Phase 4: Memoized domain-split context slices so consumers only re-render for their slice!
+  const authSlice = useMemo(
+    () => ({
+      authUser,
+      profile,
+      authLoading,
+      authError,
+      configured: isFirebaseConfigured,
+      setPendingSignupName,
+      signOut,
+      switchLang,
+      refreshProfile,
+    }),
+    [authUser, profile, authLoading, authError, setPendingSignupName, signOut, switchLang, refreshProfile]
+  );
+
+  const syncSlice = useMemo(
+    () => ({
+      isOnline,
+      hasPendingWrites,
+      fromCache,
+      syncError,
+      clearSyncError,
+      truncatedCols,
+      loadMore,
+      loadedCount: activatedKeys.size,
+      setActiveRoute,
+      ensureLoaded,
+    }),
+    [
+      isOnline,
+      hasPendingWrites,
+      fromCache,
+      syncError,
+      clearSyncError,
+      truncatedCols,
+      loadMore,
+      activatedKeys.size,
+      setActiveRoute,
+      ensureLoaded,
+    ]
+  );
+
+  const mastersSlice = useMemo(
+    () => ({
+      settings,
+      projects,
+      parties,
+      materials,
+      assets,
+      cashHolders,
+      aliases,
+      selectedProjectId,
+      setSelectedProjectId,
+      summaryBalances,
+      summaryDaily,
+      getHolderBalancePaise,
+      getPartyBalancePaise,
+    }),
+    [
+      settings,
+      projects,
+      parties,
+      materials,
+      assets,
+      cashHolders,
+      aliases,
+      selectedProjectId,
+      summaryBalances,
+      summaryDaily,
+      getHolderBalancePaise,
+      getPartyBalancePaise,
+    ]
+  );
+
+  const appValue = useMemo<AppContextValue>(
+    () => ({
+      ...authSlice,
+      ...syncSlice,
+      ...mastersSlice,
+      cashEntries,
+      partyLedger,
+      alerts,
+      subcontracts,
+      subcontractEntries,
+      attendance,
+      paymentRuns,
+      fuelPurchases,
+      machineLogs,
+      procurements,
+      stockMovements,
+      siteTransfers,
+      hmpLogs,
+      dispatchTrips,
+      boqItems,
+      dprEntries,
+      rentContracts,
+      rentDues,
+      raBills,
+      cashCloses,
+      extraClaims,
+    }),
+    [
+      authSlice,
+      syncSlice,
+      mastersSlice,
+      cashEntries,
+      partyLedger,
+      alerts,
+      subcontracts,
+      subcontractEntries,
+      attendance,
+      paymentRuns,
+      fuelPurchases,
+      machineLogs,
+      procurements,
+      stockMovements,
+      siteTransfers,
+      hmpLogs,
+      dispatchTrips,
+      boqItems,
+      dprEntries,
+      rentContracts,
+      rentDues,
+      raBills,
+      cashCloses,
+      extraClaims,
+    ]
+  );
 
   return (
-    <AppContext.Provider
-      value={{
-        authUser,
-        profile,
-        authLoading,
-        authError,
-        configured: isFirebaseConfigured,
-        settings,
-        projects,
-        parties,
-        materials,
-        assets,
-        cashHolders,
-        aliases,
-        cashEntries,
-        partyLedger,
-        alerts,
-        subcontracts,
-        subcontractEntries,
-        attendance,
-        paymentRuns,
-        fuelPurchases,
-        machineLogs,
-        procurements,
-        stockMovements,
-        siteTransfers,
-        hmpLogs,
-        dispatchTrips,
-        boqItems,
-        dprEntries,
-        rentContracts,
-        rentDues,
-        raBills,
-        cashCloses,
-        extraClaims,
-        summaryBalances,
-        summaryDaily,
-        selectedProjectId,
-        setSelectedProjectId,
-        setActiveRoute,
-        ensureLoaded,
-        truncatedCols,
-        loadMore,
-        loadedCount: activatedKeys.size,
-        isOnline,
-        hasPendingWrites,
-        fromCache,
-        syncError,
-        clearSyncError,
-        setPendingSignupName,
-        signOut,
-        switchLang,
-        getHolderBalancePaise,
-        getPartyBalancePaise,
-        refreshProfile,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+    <AuthDomainContext.Provider value={authSlice}>
+      <SyncDomainContext.Provider value={syncSlice}>
+        <MastersDomainContext.Provider value={mastersSlice}>
+          <AppContext.Provider value={appValue}>{children}</AppContext.Provider>
+        </MastersDomainContext.Provider>
+      </SyncDomainContext.Provider>
+    </AuthDomainContext.Provider>
   );
+}
+
+export interface AuthSlice {
+  authUser: User | null;
+  profile: UserProfile | null;
+  authLoading: boolean;
+  authError: string | null;
+  configured: boolean;
+  setPendingSignupName: (name: string) => void;
+  signOut: () => Promise<void>;
+  switchLang: (lang: Lang) => void;
+  refreshProfile: () => Promise<void>;
+}
+
+export interface SyncSlice {
+  isOnline: boolean;
+  hasPendingWrites: boolean;
+  fromCache: boolean;
+  syncError: string | null;
+  clearSyncError: () => void;
+  truncatedCols: Array<{ key: LazyCollectionKey; limit: number }>;
+  loadMore: (key: LazyCollectionKey) => void;
+  loadedCount: number;
+  setActiveRoute: (route: string) => void;
+  ensureLoaded: (keys: LazyCollectionKey[]) => void;
+}
+
+export interface MastersSlice {
+  settings: CompanySettings;
+  projects: Project[];
+  parties: Party[];
+  materials: Material[];
+  assets: Asset[];
+  cashHolders: CashHolder[];
+  aliases: AliasEntry[];
+  selectedProjectId: string;
+  setSelectedProjectId: (id: string) => void;
+  summaryBalances: SummaryBalance[];
+  summaryDaily: SummaryDaily[];
+  getHolderBalancePaise: (holderId: string) => number;
+  getPartyBalancePaise: (partyId: string) => number;
+}
+
+const AuthDomainContext = createContext<AuthSlice | null>(null);
+const SyncDomainContext = createContext<SyncSlice | null>(null);
+const MastersDomainContext = createContext<MastersSlice | null>(null);
+
+export function useAuthDomain(): AuthSlice {
+  const ctx = useContext(AuthDomainContext);
+  if (!ctx) throw new Error('useAuthDomain must be used inside AppProvider');
+  return ctx;
+}
+
+export function useSyncDomain(): SyncSlice {
+  const ctx = useContext(SyncDomainContext);
+  if (!ctx) throw new Error('useSyncDomain must be used inside AppProvider');
+  return ctx;
+}
+
+export function useMastersDomain(): MastersSlice {
+  const ctx = useContext(MastersDomainContext);
+  if (!ctx) throw new Error('useMastersDomain must be used inside AppProvider');
+  return ctx;
 }
 
 export function useApp() {
