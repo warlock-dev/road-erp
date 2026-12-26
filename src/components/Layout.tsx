@@ -28,8 +28,10 @@ import {
   LayoutGrid,
   X,
   ArrowRightLeft,
+  Compass,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useTour } from '../context/TourContext';
 import { useI18n } from '../lib/i18n';
 import { formatDDMMYYYY } from '../lib/dates';
 import { GlobalSearchModal } from './GlobalSearchModal';
@@ -86,6 +88,7 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
     loadMore,
   } = useApp();
   const { lang, t } = useI18n();
+  const { tourActive, startTour } = useTour();
   const [searchOpen, setSearchOpen] = useState(false);
   const [binderOpen, setBinderOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -271,7 +274,7 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={`flex min-w-0 flex-1 flex-col ${tourActive ? 'pt-9' : ''}`}>
         {/* Elevated Glass Top Command Bar */}
         <header className="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] backdrop-blur-md">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
@@ -307,6 +310,18 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
                   Ctrl+K
                 </kbd>
               </button>
+
+              {!tourActive && (
+                <button
+                  type="button"
+                  onClick={() => startTour(0)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700"
+                  title="Start interactive guided tour (sample data only)"
+                >
+                  <Compass className="h-3.5 w-3.5 text-orange-500" />
+                  <span className="hidden md:inline">Tour</span>
+                </button>
+              )}
 
               {(role === 'owner' || role === 'accountant') && (
                 <button
@@ -505,10 +520,23 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
                   );
                 })}
               </div>
+              {!tourActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    startTour(0);
+                  }}
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-orange-200 bg-orange-50 py-2.5 text-sm font-semibold text-orange-700"
+                >
+                  <Compass className="h-4 w-4" />
+                  Take Interactive Tour (Sample Data)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={signOut}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-sm font-semibold text-rose-700"
+                className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-sm font-semibold text-rose-700"
               >
                 <LogOut className="h-4 w-4" />
                 {t('signOut')}

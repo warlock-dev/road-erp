@@ -127,11 +127,30 @@ function emitWriteError(label: string, err: unknown) {
  *   - slow/stalled ack -> resolves `{ queued: true }`, updates pending counter,
  *     and keeps `.catch(...)` armed so any later rejection surfaces in the global sync banner!
  */
+let tourWriteInterceptor: ((label: string) => void) | null = null;
+
+/**
+ * Registers a hard write block during In-Memory Tour Mode.
+ * While active, ZERO Firestore writes can ever execute from any screen.
+ */
+export function setTourWriteInterceptor(fn: ((label: string) => void) | null): void {
+  tourWriteInterceptor = fn;
+}
+
+export function isTourModeWriteBlocked(label = 'Action'): boolean {
+  if (!tourWriteInterceptor) return false;
+  tourWriteInterceptor(label);
+  return true;
+}
+
 export async function commitBatchSafe(
   batch: ReturnType<typeof writeBatch>,
   label = 'Save',
   ackTimeoutMs = 1200
 ): Promise<{ queued: boolean }> {
+  if (isTourModeWriteBlocked(label)) {
+    return { queued: false };
+  }
   let settled = false;
   let releasedAsQueued = false;
 
@@ -1007,6 +1026,9 @@ export async function commitCashbookImport(
   entries: CashEntry[],
   opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
+  if (isTourModeWriteBlocked('Cashbook Import')) {
+    return { importedCount: 0, skippedExistingCount: entries.length };
+  }
   const firestore = requireDb();
   const fyStartMonth = opts?.fyStartMonth ?? 4;
   const nowIso = new Date().toISOString();
@@ -1085,6 +1107,9 @@ export async function commitPartiesImport(
   batchMeta: ImportBatch,
   parties: Party[]
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
+  if (isTourModeWriteBlocked('Parties Import')) {
+    return { importedCount: 0, skippedExistingCount: parties.length };
+  }
   const firestore = requireDb();
   let importedCount = 0;
   let skippedExistingCount = 0;
@@ -2017,6 +2042,9 @@ async function commitImportWithEffects<T extends { id: string }>(
   toPosting: (rec: T) => Parameters<typeof effectsOf>[0],
   opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
+  if (isTourModeWriteBlocked(`Import ${collectionName}`)) {
+    return { importedCount: 0, skippedExistingCount: rows.length };
+  }
   const firestore = requireDb();
   const fyStartMonth = opts?.fyStartMonth ?? 4;
   const nowIso = new Date().toISOString();
@@ -2510,6 +2538,9 @@ export async function purgeProjectData(
   project: Project,
   onProgress?: (msg: string) => void
 ): Promise<{ deletedCount: number; breakdown: Record<string, number> }> {
+  if (isTourModeWriteBlocked('Delete All Project Data')) {
+    return { deletedCount: 0, breakdown: {} };
+  }
   if (actor.role !== 'owner') {
     throw new Error('Only the Owner can permanently delete project data.');
   }

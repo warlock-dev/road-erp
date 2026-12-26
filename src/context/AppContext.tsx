@@ -45,6 +45,7 @@ import {
   type UserProfile,
 } from '../lib/schema';
 import { useI18n } from '../lib/i18n';
+import type { TourSandboxData } from '../lib/tourData';
 
 // Route-scoped lazy subscription keys (#1: slashes Spark free-tier reads by ~75%!)
 export type LazyCollectionKey =
@@ -224,6 +225,7 @@ interface AppContextValue {
   getHolderBalancePaise: (holderId: string) => number;
   getPartyBalancePaise: (partyId: string) => number;
   refreshProfile: () => Promise<void>;
+  setTourOverride: (data: TourSandboxData | null) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -285,6 +287,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [cacheMap, setCacheMap] = useState<Record<string, boolean>>({});
   const [syncError, setSyncError] = useState<string | null>(null);
   const [queuedWriteCount, setQueuedWriteCount] = useState<number>(0);
+  const [tourOverride, setTourOverride] = useState<TourSandboxData | null>(null);
 
   // Surface offline-queued write counts & late server rejections globally (Phase 3)
   useEffect(() => {
@@ -789,28 +792,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return m;
   }, [summaryBalances]);
 
-  const getHolderBalancePaise = useCallback(
-    (holderId: string): number => {
-      if (balanceMap.has(`holder_${holderId}`)) {
-        return balanceMap.get(`holder_${holderId}`) ?? 0;
-      }
-      const holder = cashHolders.find((h) => h.id === holderId);
-      return holder?.openingPaise ?? 0;
-    },
-    [balanceMap, cashHolders]
-  );
-
-  const getPartyBalancePaise = useCallback(
-    (partyId: string): number => {
-      if (balanceMap.has(`party_${partyId}`)) {
-        return balanceMap.get(`party_${partyId}`) ?? 0;
-      }
-      const party = parties.find((p) => p.id === partyId);
-      return party?.openingBalancePaise ?? 0;
-    },
-    [balanceMap, parties]
-  );
-
   const hasPendingWrites = queuedWriteCount > 0 || Object.values(pendingMap).some(Boolean);
   const fromCache = Object.values(cacheMap).some(Boolean);
 
@@ -854,14 +835,76 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [authUser, profile, authLoading, authError, setPendingSignupName, signOut, switchLang, refreshProfile]
   );
 
+  // Memoized active data view: when Tour Mode is active, serve 100% in-memory sandbox data
+  // with zero Firestore reads/writes; exiting tour reverts instantly to live company data!
+  const vSettings = tourOverride?.settings ?? settings;
+  const vProjects = tourOverride?.projects ?? projects;
+  const vParties = tourOverride?.parties ?? parties;
+  const vMaterials = tourOverride?.materials ?? materials;
+  const vAssets = tourOverride?.assets ?? assets;
+  const vCashHolders = tourOverride?.cashHolders ?? cashHolders;
+  const vAliases = tourOverride?.aliases ?? aliases;
+  const vCashEntries = tourOverride?.cashEntries ?? cashEntries;
+  const vPartyLedger = tourOverride?.partyLedger ?? partyLedger;
+  const vAlerts = tourOverride?.alerts ?? alerts;
+  const vSubcontracts = tourOverride?.subcontracts ?? subcontracts;
+  const vSubcontractEntries = tourOverride?.subcontractEntries ?? subcontractEntries;
+  const vAttendance = tourOverride?.attendance ?? attendance;
+  const vPaymentRuns = tourOverride?.paymentRuns ?? paymentRuns;
+  const vFuelPurchases = tourOverride?.fuelPurchases ?? fuelPurchases;
+  const vMachineLogs = tourOverride?.machineLogs ?? machineLogs;
+  const vProcurements = tourOverride?.procurements ?? procurements;
+  const vStockMovements = tourOverride?.stockMovements ?? stockMovements;
+  const vSiteTransfers = tourOverride?.siteTransfers ?? siteTransfers;
+  const vHmpLogs = tourOverride?.hmpLogs ?? hmpLogs;
+  const vDispatchTrips = tourOverride?.dispatchTrips ?? dispatchTrips;
+  const vBoqItems = tourOverride?.boqItems ?? boqItems;
+  const vDprEntries = tourOverride?.dprEntries ?? dprEntries;
+  const vRentContracts = tourOverride?.rentContracts ?? rentContracts;
+  const vRentDues = tourOverride?.rentDues ?? rentDues;
+  const vRaBills = tourOverride?.raBills ?? raBills;
+  const vCashCloses = tourOverride?.cashCloses ?? cashCloses;
+  const vExtraClaims = tourOverride?.extraClaims ?? extraClaims;
+  const vSummaryBalances = tourOverride?.summaryBalances ?? summaryBalances;
+  const vSummaryDaily = tourOverride?.summaryDaily ?? summaryDaily;
+
+  const activeBalanceMap = useMemo(() => {
+    if (!tourOverride) return balanceMap;
+    const m = new Map<string, number>();
+    for (const b of tourOverride.summaryBalances) m.set(b.id, b.balancePaise);
+    return m;
+  }, [tourOverride, balanceMap]);
+
+  const activeGetHolderBalancePaise = useCallback(
+    (holderId: string): number => {
+      if (activeBalanceMap.has(`holder_${holderId}`)) {
+        return activeBalanceMap.get(`holder_${holderId}`) ?? 0;
+      }
+      const holder = vCashHolders.find((h) => h.id === holderId);
+      return holder?.openingPaise ?? 0;
+    },
+    [activeBalanceMap, vCashHolders]
+  );
+
+  const activeGetPartyBalancePaise = useCallback(
+    (partyId: string): number => {
+      if (activeBalanceMap.has(`party_${partyId}`)) {
+        return activeBalanceMap.get(`party_${partyId}`) ?? 0;
+      }
+      const party = vParties.find((p) => p.id === partyId);
+      return party?.openingBalancePaise ?? 0;
+    },
+    [activeBalanceMap, vParties]
+  );
+
   const syncSlice = useMemo(
     () => ({
       isOnline,
-      hasPendingWrites,
+      hasPendingWrites: tourOverride ? false : hasPendingWrites,
       fromCache,
-      syncError,
+      syncError: tourOverride ? null : syncError,
       clearSyncError,
-      truncatedCols,
+      truncatedCols: tourOverride ? [] : truncatedCols,
       loadMore,
       loadedCount: activatedKeys.size,
       setActiveRoute,
@@ -869,6 +912,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       isOnline,
+      tourOverride,
       hasPendingWrites,
       fromCache,
       syncError,
@@ -883,33 +927,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const mastersSlice = useMemo(
     () => ({
-      settings,
-      projects,
-      parties,
-      materials,
-      assets,
-      cashHolders,
-      aliases,
+      settings: vSettings,
+      projects: vProjects,
+      parties: vParties,
+      materials: vMaterials,
+      assets: vAssets,
+      cashHolders: vCashHolders,
+      aliases: vAliases,
       selectedProjectId,
       setSelectedProjectId,
-      summaryBalances,
-      summaryDaily,
-      getHolderBalancePaise,
-      getPartyBalancePaise,
+      summaryBalances: vSummaryBalances,
+      summaryDaily: vSummaryDaily,
+      getHolderBalancePaise: activeGetHolderBalancePaise,
+      getPartyBalancePaise: activeGetPartyBalancePaise,
     }),
     [
-      settings,
-      projects,
-      parties,
-      materials,
-      assets,
-      cashHolders,
-      aliases,
+      vSettings,
+      vProjects,
+      vParties,
+      vMaterials,
+      vAssets,
+      vCashHolders,
+      vAliases,
       selectedProjectId,
-      summaryBalances,
-      summaryDaily,
-      getHolderBalancePaise,
-      getPartyBalancePaise,
+      vSummaryBalances,
+      vSummaryDaily,
+      activeGetHolderBalancePaise,
+      activeGetPartyBalancePaise,
     ]
   );
 
@@ -918,53 +962,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...authSlice,
       ...syncSlice,
       ...mastersSlice,
-      cashEntries,
-      partyLedger,
-      alerts,
-      subcontracts,
-      subcontractEntries,
-      attendance,
-      paymentRuns,
-      fuelPurchases,
-      machineLogs,
-      procurements,
-      stockMovements,
-      siteTransfers,
-      hmpLogs,
-      dispatchTrips,
-      boqItems,
-      dprEntries,
-      rentContracts,
-      rentDues,
-      raBills,
-      cashCloses,
-      extraClaims,
+      cashEntries: vCashEntries,
+      partyLedger: vPartyLedger,
+      alerts: vAlerts,
+      subcontracts: vSubcontracts,
+      subcontractEntries: vSubcontractEntries,
+      attendance: vAttendance,
+      paymentRuns: vPaymentRuns,
+      fuelPurchases: vFuelPurchases,
+      machineLogs: vMachineLogs,
+      procurements: vProcurements,
+      stockMovements: vStockMovements,
+      siteTransfers: vSiteTransfers,
+      hmpLogs: vHmpLogs,
+      dispatchTrips: vDispatchTrips,
+      boqItems: vBoqItems,
+      dprEntries: vDprEntries,
+      rentContracts: vRentContracts,
+      rentDues: vRentDues,
+      raBills: vRaBills,
+      cashCloses: vCashCloses,
+      extraClaims: vExtraClaims,
+      setTourOverride,
     }),
     [
       authSlice,
       syncSlice,
       mastersSlice,
-      cashEntries,
-      partyLedger,
-      alerts,
-      subcontracts,
-      subcontractEntries,
-      attendance,
-      paymentRuns,
-      fuelPurchases,
-      machineLogs,
-      procurements,
-      stockMovements,
-      siteTransfers,
-      hmpLogs,
-      dispatchTrips,
-      boqItems,
-      dprEntries,
-      rentContracts,
-      rentDues,
-      raBills,
-      cashCloses,
-      extraClaims,
+      vCashEntries,
+      vPartyLedger,
+      vAlerts,
+      vSubcontracts,
+      vSubcontractEntries,
+      vAttendance,
+      vPaymentRuns,
+      vFuelPurchases,
+      vMachineLogs,
+      vProcurements,
+      vStockMovements,
+      vSiteTransfers,
+      vHmpLogs,
+      vDispatchTrips,
+      vBoqItems,
+      vDprEntries,
+      vRentContracts,
+      vRentDues,
+      vRaBills,
+      vCashCloses,
+      vExtraClaims,
     ]
   );
 

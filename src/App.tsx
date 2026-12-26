@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { TourProvider, useTour } from './context/TourContext';
+import { TourDock } from './components/TourDock';
 import { I18nProvider } from './lib/i18n';
 import { Layout, type RouteKey } from './components/Layout';
 import { LoginScreen } from './screens/LoginScreen';
@@ -29,6 +31,15 @@ function ScreenLoader() {
       Loading screen...
     </div>
   );
+}
+
+function TourDataBridge() {
+  const { setTourOverride } = useApp();
+  const { tourActive, tourData } = useTour();
+  useEffect(() => {
+    setTourOverride(tourActive && tourData ? tourData : null);
+  }, [tourActive, tourData, setTourOverride]);
+  return null;
 }
 
 function AppShell() {
@@ -104,26 +115,30 @@ function AppShell() {
   }
 
   return (
-    <Layout route={route} setRoute={setRoute}>
-      <Suspense fallback={<ScreenLoader />}>
-        {route === 'home' && <HomeScreen setRoute={setRoute} />}
-        {route === 'cashbook' && <CashbookScreen />}
-        {route === 'subcontracts' && <SubcontractsScreen />}
-        {route === 'attendance' && <AttendanceScreen />}
-        {route === 'deployment' && <DeploymentScreen />}
-        {route === 'paymentRun' && <PaymentRunScreen />}
-        {route === 'fleet' && <FleetScreen />}
-        {route === 'plant' && <PlantScreen />}
-        {route === 'operations' && <OperationsScreen />}
-        {route === 'dashboards' && <DashboardsScreen setRoute={setRoute} />}
-        {route === 'reports' && <ReportsScreen />}
-        {route === 'ledgers' && <LedgersScreen />}
-        {route === 'opening' && <OpeningBalancesScreen />}
-        {route === 'masters' && <MastersScreen />}
-        {route === 'import' && <ImportScreen />}
-        {route === 'settings' && <SettingsScreen />}
-      </Suspense>
-    </Layout>
+    <TourProvider uid={profile.uid} onNavigate={setRoute}>
+      <TourDataBridge />
+      <Layout route={route} setRoute={setRoute}>
+        <Suspense fallback={<ScreenLoader />}>
+          {route === 'home' && <HomeScreen setRoute={setRoute} />}
+          {route === 'cashbook' && <CashbookScreen />}
+          {route === 'subcontracts' && <SubcontractsScreen />}
+          {route === 'attendance' && <AttendanceScreen />}
+          {route === 'deployment' && <DeploymentScreen />}
+          {route === 'paymentRun' && <PaymentRunScreen />}
+          {route === 'fleet' && <FleetScreen />}
+          {route === 'plant' && <PlantScreen />}
+          {route === 'operations' && <OperationsScreen />}
+          {route === 'dashboards' && <DashboardsScreen setRoute={setRoute} />}
+          {route === 'reports' && <ReportsScreen />}
+          {route === 'ledgers' && <LedgersScreen />}
+          {route === 'opening' && <OpeningBalancesScreen />}
+          {route === 'masters' && <MastersScreen />}
+          {route === 'import' && <ImportScreen />}
+          {route === 'settings' && <SettingsScreen />}
+        </Suspense>
+      </Layout>
+      <TourDock />
+    </TourProvider>
   );
 }
 

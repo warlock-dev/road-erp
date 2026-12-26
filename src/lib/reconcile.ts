@@ -25,6 +25,7 @@ import type {
   UserProfile,
 } from './schema';
 import { newClientId } from './ids';
+import { isTourModeWriteBlocked } from './firestoreService';
 
 export interface BalanceDiffRow {
   key: string; // e.g. "holder_h1", "party_p1", "tank_proj1"
@@ -344,6 +345,9 @@ export async function recalculateAllBalances(
   settings: CompanySettings,
   dryRun: boolean
 ): Promise<ReconcileReport> {
+  if (isTourModeWriteBlocked('Recalculate Balances')) {
+    return { dryRun: true, balanceDiffs: [], dailyDiffs: [], damaged: [], appliedCount: 0 };
+  }
   if (actor.role !== 'owner') {
     throw new Error('Only the Owner can run balance recalculation.');
   }
