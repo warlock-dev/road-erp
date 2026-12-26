@@ -114,7 +114,11 @@ export function FleetScreen() {
   const [fpLitres, setFpLitres] = useState('');
   const [fpRate, setFpRate] = useState('');
   const [fpPayType, setFpPayType] = useState<'credit' | 'cash' | 'upi'>('credit');
-  const [fpHolder, setFpHolder] = useState(cashHolders[0]?.id || '');
+  const [fpHolder, setFpHolder] = useState(
+    profile?.role === 'munshi' && profile.cashHolderId
+      ? profile.cashHolderId
+      : cashHolders[0]?.id || ''
+  );
   const [fpSlip, setFpSlip] = useState('');
   const [fpRemarks, setFpRemarks] = useState('');
 
@@ -122,11 +126,13 @@ export function FleetScreen() {
     profile?.role === 'owner' ||
     profile?.role === 'accountant' ||
     profile?.role === 'munshi' ||
-    profile?.role === 'store';
+    profile?.role === 'store' ||
+    profile?.role === 'plant';
   const canDeleteFuel =
     profile?.role === 'owner' ||
     profile?.role === 'accountant' ||
-    profile?.role === 'munshi';
+    profile?.role === 'munshi' ||
+    profile?.role === 'store';
 
   const flash = (s: string) => {
     setMsg(s);

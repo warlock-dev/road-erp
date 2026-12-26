@@ -577,6 +577,7 @@ export function OperationsScreen() {
       {/* EXTRA / NON-BOQ CLAIMS TAB (Tier 3.5) */}
       {tab === 'claims' && (
         <div className="space-y-4">
+          {(profile?.role === 'owner' || profile?.role === 'accountant' || profile?.role === 'munshi') && (
           <form onSubmit={handleSaveClaim} className="card grid grid-cols-1 gap-2.5 sm:grid-cols-5">
             <div className="text-xs text-slate-600 sm:col-span-5">
               Quick 3-field capture for verbal extra / non-BOQ work requested at site so nothing is lost before the final RA bill.
@@ -594,6 +595,7 @@ export function OperationsScreen() {
               Save Extra Claim
             </button>
           </form>
+          )}
 
           <div className="card divide-y divide-slate-100 p-0 text-xs">
             {filtClaims.length === 0 ? (

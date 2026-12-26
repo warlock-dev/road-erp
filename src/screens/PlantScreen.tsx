@@ -806,8 +806,8 @@ export function PlantScreen() {
                 <select value={pMode} onChange={(e) => setPMode(e.target.value as PaymentMode)} className="input-field">
                   <option value="cash">Cash</option>
                   <option value="upi">UPI</option>
-                  {profile?.role !== 'store' && <option value="bank">Bank</option>}
-                  {profile?.role !== 'store' && <option value="cheque">Cheque</option>}
+                  <option value="bank">Bank</option>
+                  <option value="cheque">Cheque</option>
                 </select>
                 <select value={pHolder} onChange={(e) => setPHolder(e.target.value)} className="input-field">
                   <option value="">Cash Holder</option>

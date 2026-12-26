@@ -834,6 +834,62 @@ service cloud.firestore {
       );
     }
 
+    // Verifies cashEntries rows created by store are atomically tied via linkedRef
+    // to a real, non-deleted fuelPurchases (cash/upi only) or procurements
+    // (cash/upi/bank/cheque) source document after the batch commits.
+    function storeCashSourceMatchesFuelPurchase(src, data) {
+      return src.deleted == false &&
+             src.date == data.date &&
+             src.paymentType in ['cash', 'upi'] &&
+             data.mode == src.paymentType &&
+             src.amountPaise == data.amountPaise &&
+             ('projectId' in data) &&
+             data.projectId == src.projectId &&
+             ('paidFromHolderId' in src) &&
+             src.paidFromHolderId == data.holderId &&
+             (!('partyId' in data) ||
+              data.partyId == null ||
+              data.partyId == '' ||
+              src.pumpPartyId == data.partyId);
+    }
+
+    function storeCashSourceMatchesProcurement(src, data) {
+      return src.deleted == false &&
+             src.date == data.date &&
+             ('paidAmountPaise' in src) &&
+             src.paidAmountPaise != null &&
+             src.paidAmountPaise > 0 &&
+             src.paidAmountPaise == data.amountPaise &&
+             ('projectId' in data) &&
+             data.projectId == src.projectId &&
+             ('paidFromHolderId' in src) &&
+             src.paidFromHolderId == data.holderId &&
+             (((!('paymentMode' in src) || src.paymentMode == null) && data.mode == 'cash') ||
+              (('paymentMode' in src) && src.paymentMode != null && data.mode == src.paymentMode)) &&
+             (!('partyId' in data) ||
+              data.partyId == null ||
+              data.partyId == '' ||
+              src.partyId == data.partyId);
+    }
+
+    function storeCashEntryTiedToSourceAfter(data) {
+      return ('linkedRef' in data) &&
+             isBoundedString(data.linkedRef, 1, 128) && (
+               (data.costBucket == 'diesel' &&
+                existsAfter(/databases/$(database)/documents/fuelPurchases/$(data.linkedRef)) &&
+                storeCashSourceMatchesFuelPurchase(
+                  getAfter(/databases/$(database)/documents/fuelPurchases/$(data.linkedRef)).data,
+                  data
+                )) ||
+               (data.costBucket == 'material' &&
+                existsAfter(/databases/$(database)/documents/procurements/$(data.linkedRef)) &&
+                storeCashSourceMatchesProcurement(
+                  getAfter(/databases/$(database)/documents/procurements/$(data.linkedRef)).data,
+                  data
+                ))
+             );
+    }
+
     // ===============================================================
     // Generic Validation Helpers
     // ===============================================================
@@ -2122,7 +2178,8 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.entryType == 'expense' &&
            request.resource.data.costBucket in ['diesel', 'material'] &&
-           request.resource.data.mode in ['cash', 'upi'])
+           request.resource.data.mode in ['cash', 'upi', 'bank', 'cheque'] &&
+           storeCashEntryTiedToSourceAfter(request.resource.data))
         );
 
       allow update: if isValidCashEntry(request.resource.data, entryId) &&
@@ -2145,7 +2202,26 @@ service cloud.firestore {
              isMunshiDirectEntryType(request.resource.data.entryType) &&
              munshiInCashScope(resource.data) &&
              munshiInCashScope(request.resource.data)) ||
-            isValidMunshiHandoverInUpdate()))
+            isValidMunshiHandoverInUpdate())) ||
+          // Store may only soft-delete a linked ce_fp_* / ce_proc_* entry when
+          // its source fuelPurchase or procurement is soft-deleted in the same batch.
+          (isActiveStore() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           resource.data.entryType == 'expense' &&
+           resource.data.costBucket in ['diesel', 'material'] &&
+           resource.data.deleted == false &&
+           request.resource.data.deleted == true &&
+           request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['deleted', 'deletedReason', 'updatedAt']) &&
+           ('linkedRef' in resource.data) &&
+           isBoundedString(resource.data.linkedRef, 1, 128) &&
+           ((resource.data.costBucket == 'diesel' &&
+             existsAfter(/databases/$(database)/documents/fuelPurchases/$(resource.data.linkedRef)) &&
+             getAfter(/databases/$(database)/documents/fuelPurchases/$(resource.data.linkedRef)).data.deleted == true) ||
+            (resource.data.costBucket == 'material' &&
+             existsAfter(/databases/$(database)/documents/procurements/$(resource.data.linkedRef)) &&
+             getAfter(/databases/$(database)/documents/procurements/$(resource.data.linkedRef)).data.deleted == true)))
         );
 
       allow delete: if isActiveOwner();
@@ -2168,6 +2244,10 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement'] &&
            ledgerTiedToSourceAfter(request.resource.data)) ||
+          (isActivePlant() &&
+           !isPeriodLocked(request.resource.data.date) &&
+           request.resource.data.sourceType in ['machine_hire', 'fuel_purchase'] &&
+           ledgerTiedToSourceAfter(request.resource.data)) ||
           (isActiveMunshi() &&
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.sourceType in [
@@ -2188,6 +2268,12 @@ service cloud.firestore {
            !isPeriodLocked(resource.data.date) &&
            !isPeriodLocked(request.resource.data.date) &&
            resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement'] &&
+           (request.resource.data.deleted == true ||
+            ledgerTiedToSourceAfter(request.resource.data))) ||
+          (isActivePlant() &&
+           !isPeriodLocked(resource.data.date) &&
+           !isPeriodLocked(request.resource.data.date) &&
+           resource.data.sourceType in ['machine_hire', 'fuel_purchase'] &&
            (request.resource.data.deleted == true ||
             ledgerTiedToSourceAfter(request.resource.data))) ||
           (isActiveMunshi() &&

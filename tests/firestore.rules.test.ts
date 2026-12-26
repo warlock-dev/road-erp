@@ -4387,4 +4387,365 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
       );
     });
   });
+
+  describe('Phase 3 — Role matrix fixes', () => {
+    it('allows plant to atomically log & soft-delete a hired machineLogs + partyLedger (machine_hire), denies unrelated or forged rows', async () => {
+      await seedBaseState({ lockedUntilDate: '2025-03-31' });
+      const plantDb = testEnv.authenticatedContext(PLANT_UID).firestore();
+
+      // Positive: plant atomically logs hired machine + partyLedger + summaries
+      const okBatch = writeBatch(plantDb);
+      okBatch.set(
+        doc(plantDb, 'machineLogs', 'ml-plant-hire-1'),
+        makeMachineLog('ml-plant-hire-1', PLANT_UID, {
+          ownerPartyId: 'party-hire-1',
+          hireAmountPaise: 319800,
+          projectId: 'proj-assigned',
+        }),
+      );
+      okBatch.set(
+        doc(plantDb, 'partyLedger', 'pl_ml_ml-plant-hire-1'),
+        makePartyLedger('pl_ml_ml-plant-hire-1', PLANT_UID, {
+          partyId: 'party-hire-1',
+          projectId: 'proj-assigned',
+          direction: 'earned_or_billed',
+          amountPaise: 319800,
+          sourceType: 'machine_hire',
+          sourceId: 'ml-plant-hire-1',
+          note: 'Hire: JCB 3DX 0963 (3:54 hr)',
+        }),
+      );
+      okBatch.set(
+        doc(plantDb, 'summaryBalances', 'tank_proj-assigned'),
+        {
+          id: 'tank_proj-assigned',
+          entityType: 'tank',
+          entityId: 'proj-assigned',
+          balancePaise: increment(-22500),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      okBatch.set(
+        doc(plantDb, 'summaryBalances', 'party_party-hire-1'),
+        {
+          id: 'party_party-hire-1',
+          entityType: 'party',
+          entityId: 'party-hire-1',
+          balancePaise: increment(319800),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      okBatch.set(
+        doc(plantDb, 'summaryDaily', 'proj-assigned_2025-05-10'),
+        {
+          id: 'proj-assigned_2025-05-10',
+          projectId: 'proj-assigned',
+          date: '2025-05-10',
+          fy: '2025-26',
+          machinePaise: increment(319800),
+          entryCount: increment(1),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await assertSucceeds(okBatch.commit());
+
+      // Positive: plant can soft-delete the hired machineLog + paired partyLedger row atomically
+      const delBatch = writeBatch(plantDb);
+      delBatch.set(
+        doc(plantDb, 'machineLogs', 'ml-plant-hire-1'),
+        { deleted: true, deletedReason: 'Duplicate entry', updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      delBatch.set(
+        doc(plantDb, 'partyLedger', 'pl_ml_ml-plant-hire-1'),
+        { deleted: true, deletedReason: 'Duplicate entry', updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      await assertSucceeds(delBatch.commit());
+
+      // Denied: plant creating unrelated partyLedger rows (cash_entry / subcontract)
+      await assertFails(
+        setDoc(
+          doc(plantDb, 'partyLedger', 'pl-plant-ce'),
+          makePartyLedger('pl-plant-ce', PLANT_UID, {
+            sourceType: 'cash_entry',
+            sourceId: 'ce-1',
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(plantDb, 'partyLedger', 'pl-plant-sc'),
+          makePartyLedger('pl-plant-sc', PLANT_UID, {
+            sourceType: 'subcontract',
+            sourceId: 'sc-1',
+          }),
+        ),
+      );
+
+      // Denied: plant forging standalone machine_hire without matching machineLogs doc
+      await assertFails(
+        setDoc(
+          doc(plantDb, 'partyLedger', 'pl-plant-ghost-ml'),
+          makePartyLedger('pl-plant-ghost-ml', PLANT_UID, {
+            sourceType: 'machine_hire',
+            sourceId: 'ml-does-not-exist',
+            partyId: 'party-hire-1',
+            amountPaise: 319800,
+            direction: 'earned_or_billed',
+          }),
+        ),
+      );
+
+      // Denied: plant mismatched hireAmountPaise in atomic batch
+      const badAmtBatch = writeBatch(plantDb);
+      badAmtBatch.set(
+        doc(plantDb, 'machineLogs', 'ml-plant-bad-amt'),
+        makeMachineLog('ml-plant-bad-amt', PLANT_UID, {
+          ownerPartyId: 'party-hire-1',
+          hireAmountPaise: 319800,
+        }),
+      );
+      badAmtBatch.set(
+        doc(plantDb, 'partyLedger', 'pl_ml_ml-plant-bad-amt'),
+        makePartyLedger('pl_ml_ml-plant-bad-amt', PLANT_UID, {
+          partyId: 'party-hire-1',
+          projectId: 'proj-assigned',
+          direction: 'earned_or_billed',
+          amountPaise: 999999,
+          sourceType: 'machine_hire',
+          sourceId: 'ml-plant-bad-amt',
+        }),
+      );
+      await assertFails(badAmtBatch.commit());
+
+      // Denied: plant creating machine_hire on a locked period date
+      const lockedBatch = writeBatch(plantDb);
+      lockedBatch.set(
+        doc(plantDb, 'machineLogs', 'ml-plant-locked'),
+        makeMachineLog('ml-plant-locked', PLANT_UID, {
+          date: '2025-03-31',
+          fy: '2024-25',
+          ownerPartyId: 'party-hire-1',
+          hireAmountPaise: 319800,
+        }),
+      );
+      lockedBatch.set(
+        doc(plantDb, 'partyLedger', 'pl_ml_ml-plant-locked'),
+        makePartyLedger('pl_ml_ml-plant-locked', PLANT_UID, {
+          date: '2025-03-31',
+          fy: '2024-25',
+          partyId: 'party-hire-1',
+          projectId: 'proj-assigned',
+          direction: 'earned_or_billed',
+          amountPaise: 319800,
+          sourceType: 'machine_hire',
+          sourceId: 'ml-plant-locked',
+        }),
+      );
+      await assertFails(lockedBatch.commit());
+    });
+
+    it('allows store to create procurements + cashEntries paid by bank or cheque and soft-delete linked ce_fp_*, denies topup/misc_demand/forged', async () => {
+      await seedBaseState({ lockedUntilDate: '2025-03-31' });
+      const storeDb = testEnv.authenticatedContext(STORE_UID).firestore();
+
+      // Positive: store atomically creates procurement + partyLedger + cashEntries (bank)
+      const bankBatch = writeBatch(storeDb);
+      bankBatch.set(
+        doc(storeDb, 'procurements', 'proc-bank-1'),
+        makeProcurement('proc-bank-1', STORE_UID, {
+          partyId: 'party-crusher-1',
+          projectId: 'proj-assigned',
+          amountPaise: 1872980,
+          paidAmountPaise: 500000,
+          paymentMode: 'bank',
+          paidFromHolderId: 'holder-site-1',
+        }),
+      );
+      bankBatch.set(
+        doc(storeDb, 'partyLedger', 'pl_proc_proc-bank-1'),
+        makePartyLedger('pl_proc_proc-bank-1', STORE_UID, {
+          partyId: 'party-crusher-1',
+          projectId: 'proj-assigned',
+          direction: 'earned_or_billed',
+          amountPaise: 1872980,
+          sourceType: 'procurement',
+          sourceId: 'proc-bank-1',
+        }),
+      );
+      bankBatch.set(
+        doc(storeDb, 'partyLedger', 'pl_proc_paid_proc-bank-1'),
+        makePartyLedger('pl_proc_paid_proc-bank-1', STORE_UID, {
+          partyId: 'party-crusher-1',
+          projectId: 'proj-assigned',
+          direction: 'paid_or_adv',
+          amountPaise: 500000,
+          sourceType: 'procurement',
+          sourceId: 'proc-bank-1',
+        }),
+      );
+      bankBatch.set(
+        doc(storeDb, 'cashEntries', 'ce_proc_proc-bank-1'),
+        makeCashEntry('ce_proc_proc-bank-1', STORE_UID, {
+          entryType: 'expense',
+          costBucket: 'material',
+          category: 'material',
+          mode: 'bank',
+          amountPaise: 500000,
+          holderId: 'holder-site-1',
+          projectId: 'proj-assigned',
+          partyId: 'party-crusher-1',
+          linkedRef: 'proc-bank-1',
+        }),
+      );
+      await assertSucceeds(bankBatch.commit());
+
+      // Positive: store atomically creates procurement + cashEntries (cheque)
+      const chqBatch = writeBatch(storeDb);
+      chqBatch.set(
+        doc(storeDb, 'procurements', 'proc-chq-1'),
+        makeProcurement('proc-chq-1', STORE_UID, {
+          partyId: 'party-crusher-1',
+          projectId: 'proj-assigned',
+          amountPaise: 1872980,
+          paidAmountPaise: 300000,
+          paymentMode: 'cheque',
+          paidFromHolderId: 'holder-site-1',
+        }),
+      );
+      chqBatch.set(
+        doc(storeDb, 'cashEntries', 'ce_proc_proc-chq-1'),
+        makeCashEntry('ce_proc_proc-chq-1', STORE_UID, {
+          entryType: 'expense',
+          costBucket: 'material',
+          category: 'material',
+          mode: 'cheque',
+          amountPaise: 300000,
+          holderId: 'holder-site-1',
+          projectId: 'proj-assigned',
+          partyId: 'party-crusher-1',
+          linkedRef: 'proc-chq-1',
+        }),
+      );
+      await assertSucceeds(chqBatch.commit());
+
+      // Positive: store creates cash fuelPurchase + ce_fp_*, then atomically soft-deletes both
+      const fpCreate = writeBatch(storeDb);
+      fpCreate.set(
+        doc(storeDb, 'fuelPurchases', 'fp-del-1'),
+        makeFuelPurchase('fp-del-1', STORE_UID, {
+          paymentType: 'cash',
+          paidFromHolderId: 'holder-site-1',
+          amountPaise: 4925000,
+        }),
+      );
+      fpCreate.set(
+        doc(storeDb, 'cashEntries', 'ce_fp_fp-del-1'),
+        makeCashEntry('ce_fp_fp-del-1', STORE_UID, {
+          entryType: 'expense',
+          costBucket: 'diesel',
+          category: 'diesel',
+          mode: 'cash',
+          amountPaise: 4925000,
+          holderId: 'holder-site-1',
+          projectId: 'proj-assigned',
+          partyId: 'party-pump-1',
+          linkedRef: 'fp-del-1',
+        }),
+      );
+      await assertSucceeds(fpCreate.commit());
+
+      // Denied: store mutating amountPaise/particular on ce_fp_* directly
+      await assertFails(
+        updateDoc(doc(storeDb, 'cashEntries', 'ce_fp_fp-del-1'), {
+          amountPaise: 1000,
+          updatedAt: '2025-05-11T10:00:00.000Z',
+        }),
+      );
+      // Denied: store soft-deleting ce_fp_* without soft-deleting source fuelPurchases doc
+      await assertFails(
+        updateDoc(doc(storeDb, 'cashEntries', 'ce_fp_fp-del-1'), {
+          deleted: true,
+          deletedReason: 'Orphan delete',
+          updatedAt: '2025-05-11T10:00:00.000Z',
+        }),
+      );
+      // Positive: store atomically soft-deletes fuelPurchases + linked ce_fp_*
+      const fpDel = writeBatch(storeDb);
+      fpDel.set(
+        doc(storeDb, 'fuelPurchases', 'fp-del-1'),
+        { deleted: true, deletedReason: 'Wrong slip', updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      fpDel.set(
+        doc(storeDb, 'cashEntries', 'ce_fp_fp-del-1'),
+        { deleted: true, deletedReason: 'Wrong slip', updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      await assertSucceeds(fpDel.commit());
+
+      // Denied: store creating topup or misc_demand cashEntries
+      await assertFails(
+        setDoc(
+          doc(storeDb, 'cashEntries', 'ce-store-topup'),
+          makeCashEntry('ce-store-topup', STORE_UID, {
+            entryType: 'topup',
+            costBucket: 'transfer',
+            mode: 'cash',
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(storeDb, 'cashEntries', 'ce-store-misc'),
+          makeCashEntry('ce-store-misc', STORE_UID, {
+            entryType: 'expense',
+            costBucket: 'misc_demand',
+            mode: 'cash',
+          }),
+        ),
+      );
+
+      // Denied: store creating standalone bank/cheque material cashEntry without matching procurement
+      await assertFails(
+        setDoc(
+          doc(storeDb, 'cashEntries', 'ce-store-ghost-bank'),
+          makeCashEntry('ce-store-ghost-bank', STORE_UID, {
+            entryType: 'expense',
+            costBucket: 'material',
+            mode: 'bank',
+            linkedRef: 'proc-nonexistent',
+          }),
+        ),
+      );
+
+      // Denied: store creating bank diesel cashEntry (fuelPurchases only support cash/upi)
+      const badDieselBank = writeBatch(storeDb);
+      badDieselBank.set(
+        doc(storeDb, 'fuelPurchases', 'fp-bad-bank'),
+        makeFuelPurchase('fp-bad-bank', STORE_UID, {
+          paymentType: 'cash',
+          paidFromHolderId: 'holder-site-1',
+        }),
+      );
+      badDieselBank.set(
+        doc(storeDb, 'cashEntries', 'ce_fp_fp-bad-bank'),
+        makeCashEntry('ce_fp_fp-bad-bank', STORE_UID, {
+          entryType: 'expense',
+          costBucket: 'diesel',
+          mode: 'bank',
+          amountPaise: 4925000,
+          holderId: 'holder-site-1',
+          projectId: 'proj-assigned',
+          partyId: 'party-pump-1',
+          linkedRef: 'fp-bad-bank',
+        }),
+      );
+      await assertFails(badDieselBank.commit());
+    });
+  });
 });
