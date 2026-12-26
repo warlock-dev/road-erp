@@ -1,0 +1,1 @@
+import{r as t,V as a}from"./index-C6B1Oud8.js";function s(e){const r=t.useRef(null),n=t.useCallback(()=>(r.current||(r.current=a(e)),r.current),[e]),u=t.useCallback(()=>{r.current=null},[]);return{getId:n,rotate:u}}export{s as u};
