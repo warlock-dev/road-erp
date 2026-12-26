@@ -5,6 +5,8 @@ import {
   ensureUserProfile,
   subscribeCollection,
   subscribeCompanySettings,
+  subscribeQueuedWriteCount,
+  subscribeWriteErrors,
   updateOwnLanguage,
 } from '../lib/firestoreService';
 import {
@@ -282,6 +284,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pendingMap, setPendingMap] = useState<Record<string, boolean>>({});
   const [cacheMap, setCacheMap] = useState<Record<string, boolean>>({});
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [queuedWriteCount, setQueuedWriteCount] = useState<number>(0);
+
+  // Surface offline-queued write counts & late server rejections globally (Phase 3)
+  useEffect(() => {
+    const unsubErr = subscribeWriteErrors((err) => {
+      setSyncError(`${err.label} failed on server: ${err.message}`);
+    });
+    const unsubPending = subscribeQueuedWriteCount((count) => {
+      setQueuedWriteCount(count);
+    });
+    return () => {
+      unsubErr();
+      unsubPending();
+    };
+  }, []);
   const pendingSignupNameRef = React.useRef<string>('');
 
   const clearAllSubs = () => {
@@ -794,7 +811,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [balanceMap, parties]
   );
 
-  const hasPendingWrites = Object.values(pendingMap).some(Boolean);
+  const hasPendingWrites = queuedWriteCount > 0 || Object.values(pendingMap).some(Boolean);
   const fromCache = Object.values(cacheMap).some(Boolean);
 
   const switchLang = (lang: Lang) => {

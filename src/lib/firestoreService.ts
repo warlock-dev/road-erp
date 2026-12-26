@@ -68,6 +68,125 @@ function requireDb() {
   return db;
 }
 
+// ---------------------------------------------------------------------------
+// Offline-Safe Write Queue & Background Rejection Reporter (Phase 3)
+// ---------------------------------------------------------------------------
+
+export interface BackgroundWriteError {
+  id: string;
+  label: string;
+  message: string;
+  at: string;
+}
+
+type WriteErrorListener = (err: BackgroundWriteError) => void;
+type PendingListener = (count: number) => void;
+
+const writeErrorListeners = new Set<WriteErrorListener>();
+const pendingListeners = new Set<PendingListener>();
+let inFlightQueuedWrites = 0;
+
+export function subscribeWriteErrors(listener: WriteErrorListener): () => void {
+  writeErrorListeners.add(listener);
+  return () => {
+    writeErrorListeners.delete(listener);
+  };
+}
+
+export function subscribeQueuedWriteCount(listener: PendingListener): () => void {
+  pendingListeners.add(listener);
+  listener(inFlightQueuedWrites);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+}
+
+function emitPendingCount() {
+  pendingListeners.forEach((fn) => fn(inFlightQueuedWrites));
+}
+
+function emitWriteError(label: string, err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  const payload: BackgroundWriteError = {
+    id: newClientId('werr'),
+    label,
+    message,
+    at: new Date().toISOString(),
+  };
+  writeErrorListeners.forEach((fn) => fn(payload));
+}
+
+/**
+ * Commits a Firestore WriteBatch without hanging forms while offline or on dead 2G/3G.
+ *
+ * - Firestore queues writes into IndexedDB synchronously when `batch.commit()` is called.
+ * - If offline (`navigator.onLine === false`), resolves immediately with `{ queued: true }`.
+ * - If online, waits up to `ackTimeoutMs` (default 1200ms):
+ *   - fast ack / Vitest mock -> resolves `{ queued: false }`
+ *   - fast server error -> rethrows directly so the form displays it inline
+ *   - slow/stalled ack -> resolves `{ queued: true }`, updates pending counter,
+ *     and keeps `.catch(...)` armed so any later rejection surfaces in the global sync banner!
+ */
+export async function commitBatchSafe(
+  batch: ReturnType<typeof writeBatch>,
+  label = 'Save',
+  ackTimeoutMs = 1200
+): Promise<{ queued: boolean }> {
+  let settled = false;
+  let releasedAsQueued = false;
+
+  const commitPromise = batch.commit().then(
+    () => {
+      settled = true;
+      if (releasedAsQueued) {
+        inFlightQueuedWrites = Math.max(0, inFlightQueuedWrites - 1);
+        emitPendingCount();
+      }
+      return { queued: false as const };
+    },
+    (err: unknown) => {
+      settled = true;
+      if (releasedAsQueued) {
+        inFlightQueuedWrites = Math.max(0, inFlightQueuedWrites - 1);
+        emitPendingCount();
+        emitWriteError(label, err);
+      }
+      throw err;
+    }
+  );
+
+  // Offline browser: queue immediately, never block the form!
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    releasedAsQueued = true;
+    inFlightQueuedWrites += 1;
+    emitPendingCount();
+    commitPromise.catch(() => {
+      // Already surfaced via emitWriteError above when releasedAsQueued === true
+    });
+    return { queued: true };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{ queued: true }>((resolve) => {
+    timer = setTimeout(() => {
+      if (!settled) {
+        releasedAsQueued = true;
+        inFlightQueuedWrites += 1;
+        emitPendingCount();
+        // Prevent unhandled rejection if server later rejects after form released
+        commitPromise.catch(() => {});
+        resolve({ queued: true });
+      }
+    }, ackTimeoutMs);
+  });
+
+  try {
+    return await Promise.race([commitPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * Strips `undefined` keys recursively ONLY inside plain objects & arrays.
  * Preserves Firebase FieldValue instances (serverTimestamp(), increment(), deleteField()),
@@ -379,7 +498,7 @@ export async function updateUserByOwner(
     { merge: true }
   );
   appendAudit(batch, actor, 'update', 'users', targetUid, oldProfile, { ...oldProfile, ...patch }, 'Role/access update');
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveCompanySettings(
@@ -401,7 +520,7 @@ export async function saveCompanySettings(
   const action =
     oldSettings.lockedUntilDate !== nextSettings.lockedUntilDate ? 'lock' : 'update';
   appendAudit(batch, actor, action, 'settings', 'company', oldSettings, nextSettings);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +552,7 @@ export async function saveMasterDoc<T extends { id: string; deleted?: boolean }>
     data,
     reason
   );
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function softDeleteMasterDoc<T extends { id: string }>(
@@ -450,7 +569,7 @@ export async function softDeleteMasterDoc<T extends { id: string }>(
     { merge: true }
   );
   appendAudit(batch, actor, 'delete', collectionName, item.id, item, { ...item, deleted: true }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function seedAliasSuggestions(
@@ -663,7 +782,7 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
     input.editReason
   );
 
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
   return { alertMessages };
 }
 
@@ -696,7 +815,7 @@ export async function softDeleteCashEntry(
   const diff = diffEffects(emptyEffects(), oldEff);
   await applyEffectsToBatch(batch, diff, actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'cashEntries', entry.id, entry, { ...entry, deleted: true }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -735,7 +854,7 @@ export async function saveManualPartyLedgerEntry(
     { merge: true }
   );
   appendAudit(batch, actor, 'create', 'partyLedger', full.id, null, full);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -778,7 +897,7 @@ export async function saveHolderOpeningBalance(
     { openingPaise: holder.openingPaise, openingDate: holder.openingDate },
     { openingPaise: newOpeningPaise, openingDate }
   );
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function savePartyOpeningBalance(
@@ -849,7 +968,7 @@ export async function savePartyOpeningBalance(
     { openingBalancePaise: party.openingBalancePaise, openingDate: party.openingDate },
     { openingBalancePaise: newOpeningPaise, openingDate }
   );
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +994,7 @@ export async function resolveAlert(
     { merge: true }
   );
   appendAudit(batch, actor, 'update', 'alerts', alert.id, alert, { ...alert, resolved: true, resolvedNote: note }, note);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,7 +1317,7 @@ export async function saveSubcontract(
   const diff = diffEffects(nextEff, oldEff);
   await applyEffectsToBatch(batch, diff, actor.uid, reason || 'Subcontract updated');
   appendAudit(batch, actor, oldData ? 'update' : 'create', 'subcontracts', data.id, oldData, data, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveSubcontractEntry(
@@ -1258,7 +1377,7 @@ export async function saveSubcontractEntry(
   }
 
   appendAudit(batch, actor, old ? 'update' : 'create', 'subcontractEntries', entry.id, old ?? null, entry);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function softDeleteSubcontractEntry(
@@ -1283,7 +1402,7 @@ export async function softDeleteSubcontractEntry(
   );
   await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'subcontractEntries', entry.id, entry, { ...entry, deleted: true }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveAttendanceBatch(
@@ -1292,7 +1411,7 @@ export async function saveAttendanceBatch(
   records: AttendanceRecord[],
   oldById: Map<string, AttendanceRecord>,
   dupSiteAlerts: string[]
-): Promise<void> {
+): Promise<{ queued: boolean; chunks: number }> {
   const firestore = requireDb();
   for (const r of records) {
     if (actor.role !== 'owner' && isDateLocked(r.date, settings.lockedUntilDate)) {
@@ -1300,107 +1419,95 @@ export async function saveAttendanceBatch(
     }
   }
   const nowIso = new Date().toISOString();
-  const batch = writeBatch(firestore);
+  // Chunk at <= 15 records/batch to stay under Firestore's 20 get/exists/getAfter reads/batch limit
+  // (2 auth/settings reads + <= 15 attendance source doc checks <= 17) AND well under 500 ops!
+  const CHUNK_SIZE = 15;
+  let anyQueued = false;
+  let chunks = 0;
 
-  for (const rec of records) {
-    const old = oldById.get(rec.id);
-    const oldTotal = old && !old.deleted ? old.wageEarnedPaise + old.khorakiPaise : 0;
-    const newTotal = rec.wageEarnedPaise + rec.khorakiPaise;
-    const delta = newTotal - oldTotal;
+  if (records.length === 0) {
+    return { queued: false, chunks: 0 };
+  }
 
-    batch.set(
-      doc(firestore, 'attendance', rec.id),
-      cleanUndefined({ ...rec, deleted: false, updatedAt: serverTimestamp() })
-    );
+  for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+    const slice = records.slice(i, i + CHUNK_SIZE);
+    const isLast = i + CHUNK_SIZE >= records.length;
+    const batch = writeBatch(firestore);
 
-    const plAttId = `pl_att_${rec.id}`;
-    const existingAttPl = await getExistingClientCreatedAt(
-      'partyLedger',
-      plAttId,
-      old?.clientCreatedAt || rec.clientCreatedAt || nowIso
-    );
-    // Never try to CREATE a partyLedger doc with deleted: true (fails Firestore rule!)
-    if (newTotal > 0 || existingAttPl.exists) {
+    for (const rec of slice) {
+      // Idempotent retry safety: prefer caller-provided oldById, fallback to reading doc once when absent
+      // so retrying after a partial chunk failure computes delta = 0 for already-committed rows.
+      let old = oldById.get(rec.id);
+      if (!old) {
+        try {
+          const existingSnap = await getDoc(doc(firestore, 'attendance', rec.id));
+          if (existingSnap.exists()) old = existingSnap.data() as AttendanceRecord;
+        } catch {
+          // Offline miss — proceed as new record
+        }
+      }
+
       batch.set(
-        doc(firestore, 'partyLedger', plAttId),
-        cleanUndefined({
-          id: plAttId,
-          date: rec.date,
-          fy: rec.fy,
-          partyId: rec.personId,
-          projectId: rec.projectId,
-          direction: 'earned_or_billed',
-          amountPaise: newTotal,
-          sourceType: 'attendance',
-          sourceId: rec.id,
-          note: `Attendance ${rec.status} (Wage ${formatINR(rec.wageEarnedPaise)} + Khoraki ${formatINR(rec.khorakiPaise)})`.slice(0, 500),
-          createdBy: existingAttPl.exists && old ? old.createdBy : actor.uid,
-          deleted: newTotal === 0,
-          clientCreatedAt: existingAttPl.clientCreatedAt,
-          updatedAt: serverTimestamp(),
-        })
+        doc(firestore, 'attendance', rec.id),
+        cleanUndefined({ ...rec, deleted: false, updatedAt: serverTimestamp() })
+      );
+
+      const oldEff = effectsOf(
+        { kind: 'attendance', rec: old && !old.deleted ? old : null },
+        { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+      );
+      const nextEff = effectsOf(
+        { kind: 'attendance', rec },
+        { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+      );
+      const diff = diffEffects(nextEff, oldEff);
+      // Avoid creating a brand-new partyLedger doc with deleted: true (fails Firestore rule)
+      if (!old) {
+        for (const [k, spec] of diff.derived) {
+          if (!spec.active) diff.derived.delete(k);
+        }
+      }
+      await applyEffectsToBatch(batch, diff, actor.uid, 'Attendance zeroed', true);
+    }
+
+    if (isLast) {
+      for (const msg of dupSiteAlerts) {
+        const alertId = newClientId('alr');
+        batch.set(
+          doc(firestore, 'alerts', alertId),
+          cleanUndefined({
+            id: alertId,
+            date: records[0]?.date || todayISO(),
+            severity: 'critical',
+            type: 'dup_attendance',
+            projectId: records[0]?.projectId,
+            entityType: 'attendance',
+            entityId: records[0]?.id || 'batch',
+            message: msg,
+            resolved: false,
+            createdBy: actor.uid,
+            createdAt: nowIso,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      appendAudit(
+        batch,
+        actor,
+        'create',
+        'attendance',
+        records[0]?.date || 'batch',
+        null,
+        { count: records.length, projectId: records[0]?.projectId, date: records[0]?.date }
       );
     }
 
-    if (delta !== 0) {
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${rec.personId}`),
-        {
-          id: `party_${rec.personId}`,
-          entityType: 'party',
-          entityId: rec.personId,
-          balancePaise: increment(delta),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryDaily', `${rec.projectId}_${rec.date}`),
-        {
-          id: `${rec.projectId}_${rec.date}`,
-          projectId: rec.projectId,
-          date: rec.date,
-          fy: rec.fy,
-          labourPaise: increment(delta),
-          entryCount: increment(old ? 0 : 1),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    const res = await commitBatchSafe(batch, `Attendance chunk ${chunks + 1}`);
+    if (res.queued) anyQueued = true;
+    chunks += 1;
   }
 
-  for (const msg of dupSiteAlerts) {
-    const alertId = newClientId('alr');
-    batch.set(
-      doc(firestore, 'alerts', alertId),
-      cleanUndefined({
-        id: alertId,
-        date: records[0]?.date || todayISO(),
-        severity: 'critical',
-        type: 'dup_attendance',
-        projectId: records[0]?.projectId,
-        entityType: 'attendance',
-        entityId: records[0]?.id || 'batch',
-        message: msg,
-        resolved: false,
-        createdBy: actor.uid,
-        createdAt: nowIso,
-        updatedAt: serverTimestamp(),
-      })
-    );
-  }
-
-  appendAudit(
-    batch,
-    actor,
-    'create',
-    'attendance',
-    records[0]?.date || 'batch',
-    null,
-    { count: records.length, projectId: records[0]?.projectId, date: records[0]?.date }
-  );
-  await batch.commit();
+  return { queued: anyQueued, chunks };
 }
 
 export async function savePaymentRun(
@@ -1408,37 +1515,94 @@ export async function savePaymentRun(
   settings: CompanySettings,
   run: PaymentRun,
   partyProjectMap?: Record<string, string | undefined>
-): Promise<{ cashEntriesCreated: number }> {
+): Promise<{ cashEntriesCreated: number; queued: boolean; chunks: number }> {
   const firestore = requireDb();
   if (actor.role !== 'owner' && isDateLocked(run.paymentDate, settings.lockedUntilDate)) {
     throw new Error(`Payment date ${run.paymentDate} is inside the locked period.`);
   }
   const nowIso = new Date().toISOString();
-  const batch = writeBatch(firestore);
+  const paidLines = run.status === 'completed' ? run.lines.filter((l) => l.paidPaise > 0) : [];
+  const CHUNK_SIZE = 80; // max ~4 ops/line = ~320 ops/batch (safe under Firestore 500-op limit)
 
-  batch.set(
-    doc(firestore, 'paymentRuns', run.id),
-    cleanUndefined({ ...run, deleted: false, updatedAt: serverTimestamp() })
-  );
-
-  // Item 7: effectsOf infers projectId when single-project run or partyProjectMap has one project
-  const eff = effectsOf(
-    { kind: 'paymentRun', rec: run, partyProjectMap },
-    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
-  );
-  await applyEffectsToBatch(batch, eff, actor.uid, 'Payment run updated', true);
-  let cashEntriesCreated = 0;
-  for (const [, spec] of eff.derived) {
-    if (spec.collection === 'cashEntries' && spec.active) cashEntriesCreated++;
+  if (paidLines.length === 0) {
+    const batch = writeBatch(firestore);
+    batch.set(
+      doc(firestore, 'paymentRuns', run.id),
+      cleanUndefined({ ...run, deleted: false, updatedAt: serverTimestamp() })
+    );
+    appendAudit(batch, actor, 'create', 'paymentRuns', run.id, null, {
+      weekLabel: run.weekLabel,
+      totalPaidPaise: run.totalPaidPaise,
+      status: run.status,
+    });
+    const res = await commitBatchSafe(batch, 'Payment run');
+    return { cashEntriesCreated: 0, queued: res.queued, chunks: 1 };
   }
 
-  appendAudit(batch, actor, 'create', 'paymentRuns', run.id, null, {
-    weekLabel: run.weekLabel,
-    totalPaidPaise: run.totalPaidPaise,
-    status: run.status,
-  });
-  await batch.commit();
-  return { cashEntriesCreated };
+  let cashEntriesCreated = 0;
+  let anyQueued = false;
+  let chunks = 0;
+
+  // Multi-chunk safety: write run header as 'draft' first so partial failures stay clearly resumable
+  if (paidLines.length > CHUNK_SIZE) {
+    const initBatch = writeBatch(firestore);
+    initBatch.set(
+      doc(firestore, 'paymentRuns', run.id),
+      cleanUndefined({ ...run, status: 'draft', deleted: false, updatedAt: serverTimestamp() })
+    );
+    const res = await commitBatchSafe(initBatch, 'Payment run header');
+    if (res.queued) anyQueued = true;
+    chunks += 1;
+  }
+
+  for (let i = 0; i < paidLines.length; i += CHUNK_SIZE) {
+    const slice = paidLines.slice(i, i + CHUNK_SIZE);
+    const isLast = i + CHUNK_SIZE >= paidLines.length;
+    const batch = writeBatch(firestore);
+
+    // Filter out lines already posted on a previous partial retry (idempotent!)
+    const freshLines: typeof slice = [];
+    for (const line of slice) {
+      const plId = `pl_pr_${run.id}_${line.partyId}`;
+      try {
+        const existingPl = await getDoc(doc(firestore, 'partyLedger', plId));
+        if (existingPl.exists() && existingPl.data()?.deleted !== true) {
+          continue; // already posted — safe to skip on retry!
+        }
+      } catch {
+        // Offline miss — proceed
+      }
+      freshLines.push(line);
+    }
+
+    const sliceRun: PaymentRun = { ...run, lines: freshLines, status: 'completed' };
+    const eff = effectsOf(
+      { kind: 'paymentRun', rec: sliceRun, partyProjectMap },
+      { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+    );
+    await applyEffectsToBatch(batch, eff, actor.uid, 'Payment run updated', true);
+    for (const [, spec] of eff.derived) {
+      if (spec.collection === 'cashEntries' && spec.active) cashEntriesCreated++;
+    }
+
+    if (isLast) {
+      batch.set(
+        doc(firestore, 'paymentRuns', run.id),
+        cleanUndefined({ ...run, deleted: false, updatedAt: serverTimestamp() })
+      );
+      appendAudit(batch, actor, 'create', 'paymentRuns', run.id, null, {
+        weekLabel: run.weekLabel,
+        totalPaidPaise: run.totalPaidPaise,
+        status: run.status,
+      });
+    }
+
+    const res = await commitBatchSafe(batch, `Payment run chunk ${chunks + 1}`);
+    if (res.queued) anyQueued = true;
+    chunks += 1;
+  }
+
+  return { cashEntriesCreated, queued: anyQueued, chunks };
 }
 
 export async function commitAttendanceImport(
@@ -1521,7 +1685,7 @@ export async function saveFuelPurchase(
   }
 
   appendAudit(batch, actor, 'create', 'fuelPurchases', entry.id, null, entry);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function softDeleteFuelPurchase(
@@ -1546,7 +1710,7 @@ export async function softDeleteFuelPurchase(
   );
   await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'fuelPurchases', entry.id, entry, { ...entry, deleted: true }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveMachineLog(
@@ -1595,7 +1759,7 @@ export async function saveMachineLog(
   }
 
   appendAudit(batch, actor, 'create', 'machineLogs', log.id, null, log);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function softDeleteMachineLog(
@@ -1620,7 +1784,7 @@ export async function softDeleteMachineLog(
   );
   await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'machineLogs', log.id, log, { ...log, deleted: true }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function commitFuelImport(
@@ -1694,7 +1858,7 @@ export async function saveProcurement(
   }
 
   appendAudit(batch, actor, 'create', 'procurements', proc.id, null, proc);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveStockMovement(
@@ -1730,7 +1894,7 @@ export async function saveStockMovement(
     );
   }
   appendAudit(batch, actor, 'create', 'stockMovements', move.id, null, move);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function createSiteTransfer(
@@ -1748,7 +1912,7 @@ export async function createSiteTransfer(
   );
   await applyEffectsToBatch(batch, eff, actor.uid, 'Transfer sent', true);
   appendAudit(batch, actor, 'create', 'siteTransfers', transfer.id, null, transfer);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function confirmSiteTransfer(
@@ -1784,7 +1948,7 @@ export async function confirmSiteTransfer(
   );
   await applyEffectsToBatch(batch, diffEffects(nextEff, oldEff), actor.uid, `Transfer ${status}`);
   appendAudit(batch, actor, 'update', 'siteTransfers', transfer.id, transfer, nextTransfer);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveHmpLog(
@@ -1820,7 +1984,7 @@ export async function saveHmpLog(
     );
   }
   appendAudit(batch, actor, 'create', 'hmpLogs', log.id, null, log);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveDispatchTrip(
@@ -1835,7 +1999,7 @@ export async function saveDispatchTrip(
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'dispatchTrips', trip.id), cleanUndefined({ ...trip, deleted: false, updatedAt: serverTimestamp() }));
   appendAudit(batch, actor, 'create', 'dispatchTrips', trip.id, null, trip);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 async function commitImportWithEffects<T extends { id: string }>(
@@ -1929,7 +2093,7 @@ export async function saveBoqItem(actor: UserProfile, item: BoqItem, oldItem: Bo
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'boqItems', item.id), cleanUndefined({ ...item, deleted: false, updatedAt: serverTimestamp() }), { merge: true });
   appendAudit(batch, actor, oldItem ? 'update' : 'create', 'boqItems', item.id, oldItem, item);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveDprEntry(actor: UserProfile, settings: CompanySettings, entry: DprEntry): Promise<void> {
@@ -1940,7 +2104,7 @@ export async function saveDprEntry(actor: UserProfile, settings: CompanySettings
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'dprEntries', entry.id), cleanUndefined({ ...entry, deleted: false, updatedAt: serverTimestamp() }));
   appendAudit(batch, actor, 'create', 'dprEntries', entry.id, null, entry);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveRentContract(actor: UserProfile, contract: RentContract): Promise<void> {
@@ -1948,7 +2112,7 @@ export async function saveRentContract(actor: UserProfile, contract: RentContrac
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'rentContracts', contract.id), cleanUndefined({ ...contract, deleted: false, updatedAt: serverTimestamp() }));
   appendAudit(batch, actor, 'create', 'rentContracts', contract.id, null, contract);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveRentDue(actor: UserProfile, settings: CompanySettings, due: RentDue, label: string): Promise<void> {
@@ -1964,7 +2128,7 @@ export async function saveRentDue(actor: UserProfile, settings: CompanySettings,
   );
   await applyEffectsToBatch(batch, eff, actor.uid, 'Rent due saved', true);
   appendAudit(batch, actor, 'create', 'rentDues', due.id, null, due);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveRaBill(actor: UserProfile, settings: CompanySettings, bill: RaBill, oldBill: RaBill | null): Promise<void> {
@@ -1975,7 +2139,7 @@ export async function saveRaBill(actor: UserProfile, settings: CompanySettings, 
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'raBills', bill.id), cleanUndefined({ ...bill, deleted: false, updatedAt: serverTimestamp() }), { merge: true });
   appendAudit(batch, actor, oldBill ? 'update' : 'create', 'raBills', bill.id, oldBill, bill);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // ---------------------------------------------------------------------------
@@ -2019,7 +2183,7 @@ export async function saveCashClose(
     );
   }
   appendAudit(batch, actor, oldClose ? 'update' : 'create', 'cashCloses', close.id, oldClose ?? null, close);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function saveExtraClaim(
@@ -2039,7 +2203,7 @@ export async function saveExtraClaim(
     { merge: true }
   );
   appendAudit(batch, actor, oldClaim ? 'update' : 'create', 'extraClaims', claim.id, oldClaim ?? null, claim);
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // =========================================================================
@@ -2097,11 +2261,35 @@ export async function restoreSoftDeletedDoc(
   const data = snap.data() as Record<string, unknown>;
   if (data.deleted !== true) return; // already active
 
+  // Phase 3: restore MUST enforce period lock for non-owners (fetching settings/company if omitted)
+  let effectiveSettings = settings;
+  if (actor.role !== 'owner' && !effectiveSettings) {
+    try {
+      const cfgSnap = await getDoc(doc(firestore, 'settings', 'company'));
+      if (cfgSnap.exists()) {
+        effectiveSettings = { ...DEFAULT_COMPANY_SETTINGS, ...(cfgSnap.data() as Partial<CompanySettings>) };
+      }
+    } catch {
+      // Offline miss — fallback to defaults
+    }
+  }
+  const recDate = typeof data.date === 'string' ? data.date : '';
+  if (
+    actor.role !== 'owner' &&
+    effectiveSettings &&
+    recDate &&
+    isDateLocked(recDate, effectiveSettings.lockedUntilDate)
+  ) {
+    throw new Error(
+      `Cannot restore record dated ${recDate} (period locked up to ${effectiveSettings.lockedUntilDate}).`
+    );
+  }
+
   const batch = writeBatch(firestore);
   batch.set(ref, { deleted: false, deletedReason: '', updatedAt: serverTimestamp() }, { merge: true });
 
   const restored = { ...data, id: docId, deleted: false };
-  const fyStartMonth = settings?.fyStartMonth ?? 4;
+  const fyStartMonth = effectiveSettings?.fyStartMonth ?? 4;
   const nowIso = new Date().toISOString();
   const legacyHandoverPairId =
     colKey === 'cashEntries'
@@ -2130,7 +2318,7 @@ export async function restoreSoftDeletedDoc(
   await applyEffectsToBatch(batch, eff, actor.uid, '');
 
   appendAudit(batch, actor, 'restore', colKey, docId, { deleted: true }, { deleted: false }, reason);
-  await batch.commit();
+  await commitBatchSafe(batch, `Restore ${colKey}/${docId}`);
 }
 
 // =========================================================================
@@ -2237,7 +2425,7 @@ export async function shiftAssetDeployment(
     remark
   );
 
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 export async function shiftStaffDeployment(
@@ -2280,7 +2468,7 @@ export async function shiftStaffDeployment(
     remark
   );
 
-  await batch.commit();
+  await commitBatchSafe(batch, 'Save');
 }
 
 // =========================================================================
