@@ -815,6 +815,7 @@ export function FleetScreen() {
       {/* DIESEL PURCHASES */}
       {tab === 'diesel' && (
         <div className="space-y-4">
+          {profile?.role !== 'plant' && (
           <form onSubmit={handleSaveFuel} className="card grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <input type="date" value={fpDate} onChange={(e) => setFpDate(e.target.value)} required className="input-field" />
             <select value={fpProject} onChange={(e) => setFpProject(e.target.value)} required className="input-field">
@@ -836,7 +837,10 @@ export function FleetScreen() {
             {fpPayType !== 'credit' ? (
               <select value={fpHolder} onChange={(e) => setFpHolder(e.target.value)} className="input-field">
                 <option value="">Cash Holder</option>
-                {cashHolders.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+                {(profile?.role === 'munshi' && profile.cashHolderId
+                  ? cashHolders.filter((h) => h.id === profile.cashHolderId)
+                  : cashHolders
+                ).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
               </select>
             ) : (
               <input value={fpRemarks} onChange={(e) => setFpRemarks(e.target.value)} placeholder="Remarks" className="input-field" />
@@ -851,6 +855,7 @@ export function FleetScreen() {
               </button>
             </div>
           </form>
+          )}
 
           <div className="card divide-y divide-slate-100 p-0 text-xs">
             {filteredFuel.length === 0 ? (

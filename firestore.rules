@@ -38,7 +38,7 @@ rules_version = '2';
 //
 // Master Collections (soft-delete only; owner-only hard delete on projects only):
 //   projects/{id}, parties/{id}, materials/{id},
-//   assets/{id}, cashHolders/{id}, aliases/{id}
+//   assets/{id}, cashHolders/{id}
 //   - id: string (required, immutable, == doc id)
 //   - deleted: bool (required; false on create)
 //   - updatedAt: timestamp | ISO string (required)
@@ -1063,9 +1063,6 @@ service cloud.firestore {
              (!('openingBalancePaise' in data) || (data.openingBalancePaise is int && data.openingBalancePaise >= -1000000000000 && data.openingBalancePaise <= 1000000000000)) &&
              (!('openingPaise' in data) || (data.openingPaise is int && data.openingPaise >= -1000000000000 && data.openingPaise <= 1000000000000)) &&
              (!('fuelNormMlPerHr' in data) || data.fuelNormMlPerHr == null || (data.fuelNormMlPerHr is int && data.fuelNormMlPerHr >= 0 && data.fuelNormMlPerHr <= 1000000)) &&
-             (!('rawText' in data) || isBoundedString(data.rawText, 1, 200)) &&
-             (!('canonicalName' in data) || isBoundedString(data.canonicalName, 1, 200)) &&
-             (!('confirmed' in data) || data.confirmed is bool) &&
              (!('sites' in data) || (data.sites is list && data.sites.size() <= 200)) &&
              (!('createdAt' in data) || isTimestampOrIso(data.createdAt)) &&
              (!('createdBy' in data) || isBoundedString(data.createdBy, 1, 128)) &&
@@ -2128,17 +2125,6 @@ service cloud.firestore {
     }
 
     match /cashHolders/{docId} {
-      allow read: if isActiveUser();
-      allow create: if (isActiveOwner() || isActiveAccountant()) &&
-        isValidMaster(request.resource.data, docId) &&
-        request.resource.data.deleted == false;
-      allow update: if (isActiveOwner() || isActiveAccountant()) &&
-        isValidMaster(request.resource.data, docId) &&
-        areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
-      allow delete: if false;
-    }
-
-    match /aliases/{docId} {
       allow read: if isActiveUser();
       allow create: if (isActiveOwner() || isActiveAccountant()) &&
         isValidMaster(request.resource.data, docId) &&

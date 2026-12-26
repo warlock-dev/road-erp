@@ -105,7 +105,11 @@ export function PlantScreen() {
   const [pLoading, setPLoading] = useState('');
   const [pPaid, setPPaid] = useState('');
   const [pMode, setPMode] = useState<PaymentMode>('cash');
-  const [pHolder, setPHolder] = useState(cashHolders[0]?.id || '');
+  const [pHolder, setPHolder] = useState(
+    profile?.role === 'munshi' && profile.cashHolderId
+      ? profile.cashHolderId
+      : cashHolders[0]?.id || ''
+  );
   const [pRemarks, setPRemarks] = useState('');
 
   // --- Stock & Transfer state ---
@@ -667,9 +671,11 @@ export function PlantScreen() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setBulkMode('procurement')} className="btn-primary">
-            <Table2 className="h-4 w-4" /> Bulk Slips
-          </button>
+          {profile?.role !== 'plant' && (
+            <button type="button" onClick={() => setBulkMode('procurement')} className="btn-primary">
+              <Table2 className="h-4 w-4" /> Bulk Slips
+            </button>
+          )}
           <button type="button" onClick={() => setBulkMode('dispatch')} className="btn-secondary">
             <Table2 className="h-4 w-4" /> Bulk Dispatch
           </button>
@@ -920,7 +926,8 @@ export function PlantScreen() {
                   </div>
                   <div className="text-slate-500">Sent {formatDDMMYYYY(tr.dateSent)} · {tr.status.toUpperCase()}</div>
                 </div>
-                {tr.status === 'sent' && (
+                {tr.status === 'sent' &&
+                  (profile?.role !== 'munshi' || profile.projectIds.includes(tr.toProjectId)) && (
                   <div className="flex gap-1.5">
                     <button
                       type="button"

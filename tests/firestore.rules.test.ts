@@ -3492,7 +3492,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
       }
     });
 
-    it('tightens isValidMaster bounds for fuelNormMlPerHr, aliases.confirmed, openingPaise, and sites', async () => {
+    it('tightens isValidMaster bounds for fuelNormMlPerHr, openingPaise, and sites', async () => {
       await seedBaseState();
       const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
 
@@ -3529,38 +3529,6 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           id: 'asset-null-norm',
           name: 'Roller Null Norm',
           fuelNormMlPerHr: null,
-          deleted: false,
-          updatedAt: NOW_ISO,
-        }),
-      );
-
-      // aliases.confirmed: non-boolean rejected; valid boolean & bounded strings accepted
-      await assertFails(
-        setDoc(doc(ownerDb, 'aliases', 'alias-bad-bool'), {
-          id: 'alias-bad-bool',
-          rawText: 'sharma fuel',
-          canonicalName: 'Sharma Fuel Station',
-          confirmed: 'yes',
-          deleted: false,
-          updatedAt: NOW_ISO,
-        }),
-      );
-      await assertFails(
-        setDoc(doc(ownerDb, 'aliases', 'alias-empty-raw'), {
-          id: 'alias-empty-raw',
-          rawText: '',
-          canonicalName: 'Sharma Fuel Station',
-          confirmed: false,
-          deleted: false,
-          updatedAt: NOW_ISO,
-        }),
-      );
-      await assertSucceeds(
-        setDoc(doc(ownerDb, 'aliases', 'alias-ok'), {
-          id: 'alias-ok',
-          rawText: 'sharma fuel',
-          canonicalName: 'Sharma Fuel Station',
-          confirmed: true,
           deleted: false,
           updatedAt: NOW_ISO,
         }),

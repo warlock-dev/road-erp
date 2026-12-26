@@ -326,6 +326,12 @@ export function CashbookScreen() {
           ? 'transfer'
           : costBucket;
 
+      if (profile.role === 'munshi' && partyId && !projectId) {
+        setFormError('Select a Project when linking a Party/Supplier entry.');
+        setSaving(false);
+        return;
+      }
+
       const { alertMessages } = await saveCashEntry({
         entry: {
           id: editing?.id || cashDraftId.getId(),
@@ -490,7 +496,10 @@ export function CashbookScreen() {
               className="input-field"
             >
               <option value="">Select Holder...</option>
-              {cashHolders.map((h) => (
+              {(profile?.role === 'munshi' && profile.cashHolderId
+                ? cashHolders.filter((h) => h.id === profile.cashHolderId)
+                : cashHolders
+              ).map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.name} (Book: {formatINR(getHolderBalancePaise(h.id))})
                 </option>
