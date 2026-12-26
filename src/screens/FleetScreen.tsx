@@ -25,6 +25,7 @@ import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, toPaise } from '../lib/money';
 import { formatDDMMYYYY, getFY, todayISO } from '../lib/dates';
 import { newClientId } from '../lib/ids';
+import { useStableDraftId } from '../lib/useStableDraftId';
 import {
   MACHINE_STATUSES,
   type AlertEntry,
@@ -78,6 +79,8 @@ export function FleetScreen() {
   const [tab, setTab] = useState<'machines' | 'diesel' | 'summary'>('machines');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const fpDraftId = useStableDraftId('fp');
+  const mlDraftId = useStableDraftId('ml');
   const [bulkOpen, setBulkOpen] = useState(false);
   const [dipInput, setDipInput] = useState(() => {
     try { return localStorage.getItem('road_erp_tank_dip_l') || ''; } catch { return ''; }
@@ -205,7 +208,7 @@ export function FleetScreen() {
     try {
       const pump = parties.find((p) => p.id === fpPumpId);
       const fp: FuelPurchase = {
-        id: newClientId('fp'),
+        id: fpDraftId.getId(),
         date: fpDate,
         fy: getFY(fpDate, settings.fyStartMonth),
         projectId: fpProject,
@@ -227,6 +230,7 @@ export function FleetScreen() {
           ? `Duplicate diesel slip "${slipClean}" from ${pump?.name || 'pump'} (previously ${formatDDMMYYYY(dupSlip.date)})`
           : undefined,
       });
+      fpDraftId.rotate();
       setFpLitres('');
       setFpSlip('');
       setFpRemarks('');
@@ -300,7 +304,7 @@ export function FleetScreen() {
     setBusy(true);
     try {
       const log: MachineLog = {
-        id: newClientId('ml'),
+        id: mlDraftId.getId(),
         date: mDate,
         fy: getFY(mDate, settings.fyStartMonth),
         projectId: mProject,
@@ -328,6 +332,7 @@ export function FleetScreen() {
         clientCreatedAt: new Date().toISOString(),
       };
       await saveMachineLog(profile, settings, log, alertsToRaise);
+      mlDraftId.rotate();
       setMOpen('');
       setMClose('');
       setMHrs('');
@@ -411,6 +416,7 @@ export function FleetScreen() {
           : (b.clientCreatedAt || '').localeCompare(a.clientCreatedAt || '')
       )[0];
     if (!prev) {
+      mlDraftId.rotate();
       setMOpen('');
       setHBasis('');
       setHRate('');

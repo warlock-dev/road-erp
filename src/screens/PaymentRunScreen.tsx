@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, fromPaise, toPaise } from '../lib/money';
 import { formatDDMMYYYY, todayISO } from '../lib/dates';
-import { newClientId } from '../lib/ids';
+import { useStableDraftId } from '../lib/useStableDraftId';
 import { computeWeeklyPayable } from '../lib/subcontractUtils';
 import {
   PAYMENT_MODES,
@@ -43,6 +43,7 @@ export function PaymentRunScreen() {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [defaultHolder, setDefaultHolder] = useState(cashHolders[0]?.id || '');
   const [busy, setBusy] = useState(false);
+  const prunDraftId = useStableDraftId('prun');
   const [msg, setMsg] = useState('');
 
   const canRun = profile?.role === 'owner' || profile?.role === 'accountant';
@@ -108,7 +109,7 @@ export function PaymentRunScreen() {
     try {
       const weekLabel = `${formatDDMMYYYY(fromDate)} to ${formatDDMMYYYY(toDate)}`;
       const run: PaymentRun = {
-        id: newClientId('prun'),
+        id: prunDraftId.getId(),
         weekLabel,
         fromDate,
         toDate,
@@ -137,6 +138,7 @@ export function PaymentRunScreen() {
         }
       }
       const res = await savePaymentRun(profile, settings, run, partyProjectMap);
+      prunDraftId.rotate();
       setPaidInputs({});
       setNotes({});
       setMsg(

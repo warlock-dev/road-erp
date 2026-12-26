@@ -24,6 +24,7 @@ import { useI18n } from '../lib/i18n';
 import { formatINR, fromPaise, toPaise } from '../lib/money';
 import { formatDDMMYYYY, getFY, todayISO } from '../lib/dates';
 import { newClientId } from '../lib/ids';
+import { useStableDraftId } from '../lib/useStableDraftId';
 import type {
   DispatchTrip,
   HmpLog,
@@ -82,6 +83,7 @@ export function PlantScreen() {
   const [tab, setTab] = useState<PlantTab>('procurement');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const prcDraftId = useStableDraftId('prc');
   const [bulkMode, setBulkMode] = useState<'procurement' | 'dispatch' | null>(null);
 
   const flash = (s: string) => {
@@ -241,7 +243,7 @@ export function PlantScreen() {
     setBusy(true);
     try {
       const proc: Procurement = {
-        id: newClientId('prc'),
+        id: prcDraftId.getId(),
         date: pDate,
         fy: getFY(pDate, settings.fyStartMonth),
         projectId: pProject,
@@ -273,6 +275,7 @@ export function PlantScreen() {
         proc,
         dup ? `Duplicate challan/RST "${challan}" from ${party.name} (${formatDDMMYYYY(dup.date)})` : undefined
       );
+      prcDraftId.rotate();
       setPChallan('');
       setPGross('');
       setPTare('');

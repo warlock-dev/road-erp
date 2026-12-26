@@ -15,7 +15,7 @@ import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, parseStrictRupeeInput, fromPaise } from '../lib/money';
 import { formatDDMMYYYY, getFY, isDateLocked, todayISO } from '../lib/dates';
-import { newClientId } from '../lib/ids';
+import { useStableDraftId } from '../lib/useStableDraftId';
 import {
   CASH_ENTRY_TYPES,
   COST_BUCKETS,
@@ -89,6 +89,7 @@ export function CashbookScreen() {
   const [showForm, setShowForm] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
   const [editing, setEditing] = useState<CashEntry | null>(null);
+  const cashDraftId = useStableDraftId('ce');
 
   const [entryType, setEntryType] = useState<CashEntryType>('expense');
   const [amountInput, setAmountInput] = useState('');
@@ -169,6 +170,7 @@ export function CashbookScreen() {
 
   const openNew = () => {
     setEditing(null);
+    cashDraftId.rotate();
     setStep(1);
     setEntryType('expense');
     setAmountInput('');
@@ -233,6 +235,7 @@ export function CashbookScreen() {
 
   const applyQuickChip = (chip: (typeof QUICK_CHIPS)[number]) => {
     setEditing(null);
+    cashDraftId.rotate();
     setEntryType(chip.entryType);
     setCostBucket(chip.costBucket);
     setParticular(chip.particular);
@@ -325,7 +328,7 @@ export function CashbookScreen() {
 
       const { alertMessages } = await saveCashEntry({
         entry: {
-          id: editing?.id || newClientId('ce'),
+          id: editing?.id || cashDraftId.getId(),
           date,
           holderId,
           entryType,
@@ -358,6 +361,7 @@ export function CashbookScreen() {
       }
 
       setShowForm(false);
+      cashDraftId.rotate();
       setToastOk(`Saved ${formatINR(parsed.paise)} (${t(entryType)})`);
       setToastAlerts(alertMessages);
       setTimeout(() => setToastOk(''), 4000);
