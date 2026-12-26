@@ -331,7 +331,7 @@ export function CashbookScreen() {
           entryType,
           amountPaise: parsed.paise,
           mode,
-          category: t(effectiveBucket),
+          category: effectiveBucket,
           costBucket: effectiveBucket,
           projectId: projectId || undefined,
           partyId: partyId || undefined,
@@ -982,9 +982,16 @@ export function CashbookScreen() {
                       <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-slate-900">
                         {!inflow ? formatINR(e.amountPaise) : ''}
                       </td>
-                      {canWrite && (
+                            {canWrite && (
                         <td className="no-print whitespace-nowrap px-3 py-2.5 text-right">
-                          {!locked ? (
+                          {e.linkedRef || e.entryType === 'handover_in' ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700"
+                              title="Auto-posted from source record (edit/delete source instead)"
+                            >
+                              Auto
+                            </span>
+                          ) : !locked ? (
                             <div className="inline-flex gap-1">
                               {(profile?.role === 'owner' || profile?.role === 'accountant') && (
                                 <button

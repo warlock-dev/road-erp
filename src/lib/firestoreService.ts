@@ -56,6 +56,12 @@ import {
 import { daysBetween, getFY, isDateLocked, todayISO } from './dates';
 import { formatINR } from './money';
 import { newClientId } from './ids';
+import {
+  diffEffects,
+  effectsOf,
+  emptyEffects,
+  type PostingEffects,
+} from './postingEngine';
 
 function requireDb() {
   if (!db) throw new Error('Firebase is not configured yet.');
@@ -87,6 +93,127 @@ function toSafeAuditMap(val: unknown): Record<string, unknown> | null {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
   const entries = Object.entries(val as Record<string, unknown>).slice(0, 25);
   return Object.fromEntries(entries);
+}
+
+/**
+ * Preserves immutable `clientCreatedAt` and `createdBy` on existing derived docs (offline-safe).
+ */
+async function getExistingDocMeta(
+  collectionName: string,
+  docId: string,
+  fallbackIso: string,
+  fallbackUid: string
+): Promise<{ exists: boolean; clientCreatedAt: string; createdBy: string }> {
+  try {
+    const snap = await getDoc(doc(requireDb(), collectionName, docId));
+    if (snap.exists()) {
+      const data = snap.data();
+      const createdAt =
+        typeof data?.clientCreatedAt === 'string' && data.clientCreatedAt.length >= 10
+          ? data.clientCreatedAt
+          : fallbackIso;
+      const createdBy =
+        typeof data?.createdBy === 'string' && data.createdBy.length > 0
+          ? data.createdBy
+          : fallbackUid;
+      return { exists: true, clientCreatedAt: createdAt, createdBy };
+    }
+  } catch {
+    // Offline miss or permission check fallback
+  }
+  return { exists: false, clientCreatedAt: fallbackIso, createdBy: fallbackUid };
+}
+
+/**
+ * Applies a PostingEffects delta atomically onto a Firestore WriteBatch.
+ * For active derived docs, preserves immutable `clientCreatedAt` & `createdBy` when updating.
+ */
+async function applyEffectsToBatch(
+  batch: ReturnType<typeof writeBatch>,
+  eff: PostingEffects,
+  actorUid: string,
+  deleteReason = 'Reversed by edit/delete',
+  skipMetaLookup = false
+): Promise<void> {
+  const firestore = requireDb();
+
+  for (const [, b] of eff.balances) {
+    if (b.delta === 0) continue;
+    batch.set(
+      doc(firestore, 'summaryBalances', `${b.entityType}_${b.entityId}`),
+      {
+        id: `${b.entityType}_${b.entityId}`,
+        entityType: b.entityType,
+        entityId: b.entityId,
+        balancePaise: increment(b.delta),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  for (const [dayId, d] of eff.daily) {
+    const patch: Record<string, unknown> = {
+      id: dayId,
+      projectId: d.projectId,
+      date: d.date,
+      fy: d.fy,
+      updatedAt: serverTimestamp(),
+    };
+    if (d.cashSpentPaise !== 0) patch.cashSpentPaise = increment(d.cashSpentPaise);
+    if (d.cashTopupPaise !== 0) patch.cashTopupPaise = increment(d.cashTopupPaise);
+    if (d.materialPaise !== 0) patch.materialPaise = increment(d.materialPaise);
+    if (d.dieselPaise !== 0) patch.dieselPaise = increment(d.dieselPaise);
+    if (d.machinePaise !== 0) patch.machinePaise = increment(d.machinePaise);
+    if (d.labourPaise !== 0) patch.labourPaise = increment(d.labourPaise);
+    if (d.subcontractPaise !== 0) patch.subcontractPaise = increment(d.subcontractPaise);
+    if (d.overheadPaise !== 0) patch.overheadPaise = increment(d.overheadPaise);
+    if (d.entryCount !== 0) patch.entryCount = increment(d.entryCount);
+    batch.set(doc(firestore, 'summaryDaily', dayId), patch, { merge: true });
+  }
+
+  for (const [, spec] of eff.derived) {
+    const ref = doc(firestore, spec.collection, spec.id);
+    if (!spec.active) {
+      batch.set(
+        ref,
+        { deleted: true, deletedReason: deleteReason.slice(0, 500), updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      continue;
+    }
+    const payload: Record<string, unknown> = { ...spec.data, deleted: false };
+    if (!skipMetaLookup) {
+      const existing = await getExistingDocMeta(
+        spec.collection,
+        spec.id,
+        typeof payload.clientCreatedAt === 'string' ? payload.clientCreatedAt : new Date().toISOString(),
+        typeof payload.createdBy === 'string' ? payload.createdBy : actorUid
+      );
+      payload.clientCreatedAt = existing.clientCreatedAt;
+      payload.createdBy = existing.createdBy;
+    }
+    batch.set(ref, cleanUndefined({ ...payload, updatedAt: serverTimestamp() }));
+  }
+}
+
+/**
+ * Finds the existing handover_in pair ID (legacy `${outId}_in` or recipient-scoped `${outId}_in_${recipient}`).
+ */
+async function resolveExistingHandoverPairId(oldEntry: CashEntry | null | undefined): Promise<string | undefined> {
+  if (!oldEntry || oldEntry.entryType !== 'handover_out' || !oldEntry.counterpartHolderId) return undefined;
+  const firestore = requireDb();
+  const scopedId = `${oldEntry.id}_in_${oldEntry.counterpartHolderId}`;
+  try {
+    const scopedSnap = await getDoc(doc(firestore, 'cashEntries', scopedId));
+    if (scopedSnap.exists()) return scopedId;
+    const legacyId = `${oldEntry.id}_in`;
+    const legacySnap = await getDoc(doc(firestore, 'cashEntries', legacyId));
+    if (legacySnap.exists()) return legacyId;
+  } catch {
+    // offline fallback
+  }
+  return undefined;
 }
 
 /**
@@ -392,6 +519,19 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
     }
   }
 
+  // Item 3: Auto-created cash entries (fuel, procurement, payment run, handover_in)
+  // MUST be edited or deleted through their source record to prevent double-posting.
+  if (oldEntry && (oldEntry.linkedRef || oldEntry.entryType === 'handover_in')) {
+    throw new Error(
+      'This cash entry was auto-created by a fuel purchase, procurement, payment run, or handover. Edit or delete the source record instead.'
+    );
+  }
+  if (!oldEntry && (entry.linkedRef || entry.entryType === 'handover_in')) {
+    throw new Error(
+      'Linked cash entries and handover_in rows cannot be created manually.'
+    );
+  }
+
   const nowIso = new Date().toISOString();
   const fy = getFY(entry.date, settings.fyStartMonth);
   const fullEntry: CashEntry = {
@@ -405,255 +545,36 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
   const batch = writeBatch(firestore);
   const alertMessages: string[] = [];
 
-  // 1. Reverse old entry deltas if editing
-  if (oldEntry && !oldEntry.deleted) {
-    const oldDelta = isCashInflow(oldEntry.entryType) ? -oldEntry.amountPaise : oldEntry.amountPaise;
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${oldEntry.holderId}`),
-      {
-        id: `holder_${oldEntry.holderId}`,
-        entityType: 'holder',
-        entityId: oldEntry.holderId,
-        balancePaise: increment(oldDelta),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    if (oldEntry.projectId && oldEntry.costBucket !== 'misc_demand') {
-      const oldDayId = `${oldEntry.projectId}_${oldEntry.date}`;
-      const oldIsIn = isCashInflow(oldEntry.entryType);
-      const oldDailyPatch: Record<string, unknown> = {
-        id: oldDayId,
-        projectId: oldEntry.projectId,
-        date: oldEntry.date,
-        fy: oldEntry.fy,
-        cashSpentPaise: increment(oldIsIn ? 0 : -oldEntry.amountPaise),
-        cashTopupPaise: increment(oldIsIn ? -oldEntry.amountPaise : 0),
-        entryCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      };
-      if (!oldIsIn && oldEntry.costBucket !== 'transfer') {
-        oldDailyPatch[`${oldEntry.costBucket}Paise`] = increment(-oldEntry.amountPaise);
-      }
-      batch.set(doc(firestore, 'summaryDaily', oldDayId), oldDailyPatch, { merge: true });
-    }
-    if (oldEntry.partyId && !oldEntry.linkedRef && !isCashInflow(oldEntry.entryType)) {
-      // Soft-delete previous linked partyLedger entry and reverse party balance delta
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_${oldEntry.id}`),
-        { deleted: true, deletedReason: 'Edited cash entry', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${oldEntry.partyId}`),
-        {
-          id: `party_${oldEntry.partyId}`,
-          entityType: 'party',
-          entityId: oldEntry.partyId,
-          balancePaise: increment(oldEntry.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  }
-
-  // 2. Write main cash entry
+  // 1. Write main cash entry
   batch.set(
     doc(firestore, 'cashEntries', fullEntry.id),
     cleanUndefined({ ...fullEntry, updatedAt: serverTimestamp() })
   );
 
-  // 3. Update holder summaryBalance
-  const newDelta = isCashInflow(fullEntry.entryType) ? fullEntry.amountPaise : -fullEntry.amountPaise;
-  batch.set(
-    doc(firestore, 'summaryBalances', `holder_${fullEntry.holderId}`),
-    {
-      id: `holder_${fullEntry.holderId}`,
-      entityType: 'holder',
-      entityId: fullEntry.holderId,
-      balancePaise: increment(newDelta),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
+  // 2. Compute & apply pure diffEffects(next, old) — fixes Items 1, 2, 12 automatically!
+  const oldPairId = await resolveExistingHandoverPairId(oldEntry);
+  const sameRecipient =
+    oldEntry?.entryType === 'handover_out' &&
+    fullEntry.entryType === 'handover_out' &&
+    oldEntry.counterpartHolderId === fullEntry.counterpartHolderId;
+
+  const oldEff = effectsOf(
+    { kind: 'cashEntry', rec: oldEntry && !oldEntry.deleted ? oldEntry : null },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso, legacyHandoverPairId: oldPairId }
   );
-
-  // 4. Update daily summary if project linked
-  if (fullEntry.projectId) {
-    const dayId = `${fullEntry.projectId}_${fullEntry.date}`;
-    const inflow = isCashInflow(fullEntry.entryType);
-    const bucketField = `${fullEntry.costBucket}Paise`;
-    const dailyUpdate: Record<string, unknown> = {
-      id: dayId,
-      projectId: fullEntry.projectId,
-      date: fullEntry.date,
-      fy,
-      cashSpentPaise: increment(inflow ? 0 : fullEntry.amountPaise),
-      cashTopupPaise: increment(inflow ? fullEntry.amountPaise : 0),
-      entryCount: increment(1),
-      updatedAt: serverTimestamp(),
-    };
-    if (!inflow && fullEntry.costBucket !== 'transfer' && fullEntry.costBucket !== 'misc_demand') {
-      dailyUpdate[bucketField] = increment(fullEntry.amountPaise);
+  const nextEff = effectsOf(
+    { kind: 'cashEntry', rec: fullEntry },
+    {
+      fyStartMonth: settings.fyStartMonth,
+      actorUid: actor.uid,
+      nowIso,
+      legacyHandoverPairId: sameRecipient ? oldPairId : undefined,
     }
-    if (fullEntry.costBucket !== 'misc_demand') {
-      batch.set(doc(firestore, 'summaryDaily', dayId), dailyUpdate, { merge: true });
-    }
-  }
+  );
+  const diff = diffEffects(nextEff, oldEff);
+  await applyEffectsToBatch(batch, diff, actor.uid, input.editReason || 'Edited cash entry');
 
-  // 5. Auto-post to partyLedger if a party is attached on an outflow (expense / advance / payment, unlinked)
-  if (fullEntry.partyId && !fullEntry.linkedRef && !isCashInflow(fullEntry.entryType)) {
-    const ledgerId = `pl_${fullEntry.id}`;
-    const existingPl = oldEntry
-      ? await getExistingClientCreatedAt('partyLedger', ledgerId, fullEntry.clientCreatedAt)
-      : { exists: false, clientCreatedAt: nowIso };
-    const ledgerEntry: PartyLedgerEntry = {
-      id: ledgerId,
-      date: fullEntry.date,
-      fy,
-      partyId: fullEntry.partyId,
-      projectId: fullEntry.projectId,
-      direction: 'paid_or_adv',
-      amountPaise: fullEntry.amountPaise,
-      subcontractId: fullEntry.subcontractId,
-      sourceType: 'cash_entry',
-      sourceId: fullEntry.id,
-      note: `${fullEntry.entryType.toUpperCase()} (${fullEntry.mode.toUpperCase()}): ${fullEntry.particular || fullEntry.category}`.slice(0, 500),
-      createdBy: existingPl.exists && oldEntry ? oldEntry.createdBy : actor.uid,
-      deleted: false,
-      clientCreatedAt: existingPl.clientCreatedAt,
-    };
-    batch.set(
-      doc(firestore, 'partyLedger', ledgerId),
-      cleanUndefined({ ...ledgerEntry, updatedAt: serverTimestamp() })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${fullEntry.partyId}`),
-      {
-        id: `party_${fullEntry.partyId}`,
-        entityType: 'party',
-        entityId: fullEntry.partyId,
-        balancePaise: increment(-fullEntry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  // 6. Auto-create or sync paired handover_in entry if handover_out between cash holders
-  if (fullEntry.entryType === 'handover_out' && fullEntry.counterpartHolderId) {
-    const pairId = `${fullEntry.id}_in`;
-    if (!oldEntry) {
-      const pairEntry: CashEntry = {
-        id: pairId,
-        date: fullEntry.date,
-        fy,
-        holderId: fullEntry.counterpartHolderId,
-        entryType: 'handover_in',
-        amountPaise: fullEntry.amountPaise,
-        mode: fullEntry.mode,
-        category: 'Cash Handover',
-        costBucket: 'transfer',
-        projectId: fullEntry.projectId,
-        counterpartHolderId: fullEntry.holderId,
-        linkedRef: fullEntry.id,
-        particular: (fullEntry.particular || 'Cash handover received').slice(0, 500),
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: nowIso,
-      };
-      batch.set(
-        doc(firestore, 'cashEntries', pairId),
-        cleanUndefined({ ...pairEntry, updatedAt: serverTimestamp() })
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `holder_${fullEntry.counterpartHolderId}`),
-        {
-          id: `holder_${fullEntry.counterpartHolderId}`,
-          entityType: 'holder',
-          entityId: fullEntry.counterpartHolderId,
-          balancePaise: increment(fullEntry.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } else if (oldEntry.entryType === 'handover_out' && oldEntry.counterpartHolderId) {
-      if (oldEntry.counterpartHolderId !== fullEntry.counterpartHolderId) {
-        batch.set(
-          doc(firestore, 'cashEntries', pairId),
-          { deleted: true, deletedReason: 'Handover recipient changed', updatedAt: serverTimestamp() },
-          { merge: true }
-        );
-        batch.set(
-          doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
-          {
-            id: `holder_${oldEntry.counterpartHolderId}`,
-            entityType: 'holder',
-            entityId: oldEntry.counterpartHolderId,
-            balancePaise: increment(-oldEntry.amountPaise),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-        batch.set(
-          doc(firestore, 'summaryBalances', `holder_${fullEntry.counterpartHolderId}`),
-          {
-            id: `holder_${fullEntry.counterpartHolderId}`,
-            entityType: 'holder',
-            entityId: fullEntry.counterpartHolderId,
-            balancePaise: increment(fullEntry.amountPaise),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } else {
-        const amtDiff = fullEntry.amountPaise - oldEntry.amountPaise;
-        batch.set(
-          doc(firestore, 'cashEntries', pairId),
-          cleanUndefined({
-            date: fullEntry.date,
-            fy,
-            amountPaise: fullEntry.amountPaise,
-            mode: fullEntry.mode,
-            particular: (fullEntry.particular || 'Cash handover received').slice(0, 500),
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        );
-        if (amtDiff !== 0) {
-          batch.set(
-            doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
-            {
-              id: `holder_${oldEntry.counterpartHolderId}`,
-              entityType: 'holder',
-              entityId: oldEntry.counterpartHolderId,
-              balancePaise: increment(amtDiff),
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        }
-      }
-    }
-  } else if (oldEntry?.entryType === 'handover_out' && oldEntry.counterpartHolderId) {
-    const oldPairId = `${oldEntry.id}_in`;
-    batch.set(
-      doc(firestore, 'cashEntries', oldPairId),
-      { deleted: true, deletedReason: 'Entry type changed from handover_out', updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
-      {
-        id: `holder_${oldEntry.counterpartHolderId}`,
-        entityType: 'holder',
-        entityId: oldEntry.counterpartHolderId,
-        balancePaise: increment(-oldEntry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const newDelta = isCashInflow(fullEntry.entryType) ? fullEntry.amountPaise : -fullEntry.amountPaise;
 
   // 7. Automated NON-BLOCKING red-flag alerts
   const createAlert = (
@@ -756,79 +677,24 @@ export async function softDeleteCashEntry(
   if (actor.role !== 'owner' && isDateLocked(entry.date, settings.lockedUntilDate)) {
     throw new Error(`Cannot delete entry dated ${entry.date} (period locked up to ${settings.lockedUntilDate}).`);
   }
+  if (entry.linkedRef || entry.entryType === 'handover_in') {
+    throw new Error(
+      'This cash entry was auto-created by a fuel purchase, procurement, payment run, or handover. Delete the source record instead.'
+    );
+  }
   const batch = writeBatch(firestore);
   batch.set(
     doc(firestore, 'cashEntries', entry.id),
     { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  const reverseDelta = isCashInflow(entry.entryType) ? -entry.amountPaise : entry.amountPaise;
-  batch.set(
-    doc(firestore, 'summaryBalances', `holder_${entry.holderId}`),
-    {
-      id: `holder_${entry.holderId}`,
-      entityType: 'holder',
-      entityId: entry.holderId,
-      balancePaise: increment(reverseDelta),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
+  const oldPairId = await resolveExistingHandoverPairId(entry);
+  const oldEff = effectsOf(
+    { kind: 'cashEntry', rec: entry },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString(), legacyHandoverPairId: oldPairId }
   );
-  if (entry.projectId && entry.costBucket !== 'misc_demand') {
-    const dayId = `${entry.projectId}_${entry.date}`;
-    const inflow = isCashInflow(entry.entryType);
-    const dailyPatch: Record<string, unknown> = {
-      id: dayId,
-      projectId: entry.projectId,
-      date: entry.date,
-      fy: entry.fy,
-      cashSpentPaise: increment(inflow ? 0 : -entry.amountPaise),
-      cashTopupPaise: increment(inflow ? -entry.amountPaise : 0),
-      entryCount: increment(-1),
-      updatedAt: serverTimestamp(),
-    };
-    if (!inflow && entry.costBucket !== 'transfer') {
-      dailyPatch[`${entry.costBucket}Paise`] = increment(-entry.amountPaise);
-    }
-    batch.set(doc(firestore, 'summaryDaily', dayId), dailyPatch, { merge: true });
-  }
-  if (entry.entryType === 'handover_out' && entry.counterpartHolderId) {
-    const pairId = `${entry.id}_in`;
-    batch.set(
-      doc(firestore, 'cashEntries', pairId),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${entry.counterpartHolderId}`),
-      {
-        id: `holder_${entry.counterpartHolderId}`,
-        entityType: 'holder',
-        entityId: entry.counterpartHolderId,
-        balancePaise: increment(-entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-  if (entry.partyId && !entry.linkedRef && !isCashInflow(entry.entryType)) {
-    batch.set(
-      doc(firestore, 'partyLedger', `pl_${entry.id}`),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${entry.partyId}`),
-      {
-        id: `party_${entry.partyId}`,
-        entityType: 'party',
-        entityId: entry.partyId,
-        balancePaise: increment(entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const diff = diffEffects(emptyEffects(), oldEff);
+  await applyEffectsToBatch(batch, diff, actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'cashEntries', entry.id, entry, { ...entry, deleted: true }, reason);
   await batch.commit();
 }
