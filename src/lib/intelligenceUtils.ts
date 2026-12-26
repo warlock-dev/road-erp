@@ -35,7 +35,7 @@ export function findCrossProjectDuplicatePayment(
     if (candidate.excludeId && e.id === candidate.excludeId) return false;
     if (e.partyId !== candidate.partyId) return false;
     if (e.amountPaise !== candidate.amountPaise) return false;
-    if (e.entryType === 'topup' || e.entryType === 'handover_in') return false;
+    if (e.entryType === 'topup' || e.entryType === 'handover_in' || e.entryType === 'handover_out') return false;
     const diff = Math.abs(daysBetween(e.date, candidate.date));
     return diff <= 2;
   });
@@ -163,7 +163,8 @@ export function computeRaAgingAndRetention(
     }
     if (b.retentionReleaseDate && b.retentionPaise > 0) {
       const daysUntil = daysBetween(todayISO, b.retentionReleaseDate);
-      if (daysUntil >= -30 && daysUntil <= 45) {
+      // Include ALL overdue retention (daysUntil < 0) plus upcoming 45 days!
+      if (daysUntil <= 45) {
         retAmt += b.retentionPaise;
         retCount++;
       }
@@ -224,9 +225,11 @@ export function findIdleHiredMachines(
   const out: IdleHireAlertItem[] = [];
   for (const a of assets) {
     if (a.deleted || a.ownership !== 'hired') continue;
-    const idleLogs = logs.filter(
-      (l) => !l.deleted && l.assetId === a.id && (l.status === 'no_work' || l.status === 'breakdown')
-    );
+    const idleLogs = logs
+      .filter(
+        (l) => !l.deleted && l.assetId === a.id && (l.status === 'no_work' || l.status === 'breakdown')
+      )
+      .sort((x, y) => y.date.localeCompare(x.date));
     const uniqueDays = new Set(idleLogs.map((l) => l.date)).size;
     if (uniqueDays >= 2) {
       const accrued = idleLogs.reduce((s, l) => s + (l.hireAmountPaise || 0), 0);

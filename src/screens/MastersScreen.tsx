@@ -94,8 +94,14 @@ export function MastersScreen() {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-        .map((name, idx) => ({ id: projEdit?.sites[idx]?.id || newClientId('site'), name }));
+        .map((name) => {
+          const existing = projEdit?.sites.find(
+            (st) => st.name.trim().toLowerCase() === name.toLowerCase()
+          );
+          return { id: existing?.id || newClientId('site'), name };
+        });
       const data: Project = {
+        ...(projEdit ?? {}),
         id: projEdit?.id || newClientId('prj'),
         name: projName.trim(),
         code: (projCode || projName.slice(0, 6)).trim().toUpperCase(),
@@ -125,6 +131,7 @@ export function MastersScreen() {
     setBusy(true);
     try {
       const data: Party = {
+        ...(partyEdit ?? {}),
         id: partyEdit?.id || newClientId('pty'),
         name: partyName.trim(),
         type: partyType,
@@ -177,13 +184,15 @@ export function MastersScreen() {
     if (!profile || !matName.trim()) return;
     setBusy(true);
     try {
+      const kgVal = matKg.trim() ? Number(matKg) : undefined;
       const data: Material = {
+        ...(matEdit ?? {}),
         id: matEdit?.id || newClientId('mat'),
         name: matName.trim(),
         category: matCat,
         unit: matUnit.trim() || 'nos',
         spec: matSpec.trim() || undefined,
-        kgPerUnit: matKg.trim() ? Number(matKg) : undefined,
+        kgPerUnit: kgVal !== undefined && Number.isFinite(kgVal) && kgVal >= 0 ? kgVal : undefined,
         active: true,
         deleted: false,
         clientCreatedAt: matEdit?.clientCreatedAt || new Date().toISOString(),
@@ -205,7 +214,9 @@ export function MastersScreen() {
     setBusy(true);
     try {
       const normCode = normalizeVehicleCode(assetCode);
+      const normVal = assetNorm.trim() ? Number(assetNorm) : undefined;
       const data: Asset = {
+        ...(assetEdit ?? {}),
         id: assetEdit?.id || newClientId('ast'),
         code: normCode,
         regNo: assetReg.trim().toUpperCase() || undefined,
@@ -213,7 +224,10 @@ export function MastersScreen() {
         type: assetType,
         ownership: assetOwner,
         // Fuel norm is strictly optional & user-entered — never invented!
-        fuelNormMlPerHr: assetNorm.trim() ? Math.round(Number(assetNorm) * 1000) : undefined,
+        fuelNormMlPerHr:
+          normVal !== undefined && Number.isFinite(normVal) && normVal >= 0
+            ? Math.round(normVal * 1000)
+            : undefined,
         active: true,
         deleted: false,
         clientCreatedAt: assetEdit?.clientCreatedAt || new Date().toISOString(),

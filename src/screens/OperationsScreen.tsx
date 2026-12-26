@@ -100,7 +100,7 @@ export function OperationsScreen() {
   const [rType, setRType] = useState<RentType>('room');
   const [rLabel, setRLabel] = useState('');
   const [rMonthly, setRMonthly] = useState('');
-  const [rPeriod, setRPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const [rPeriod, setRPeriod] = useState(() => todayISO().slice(0, 7));
 
   // --- RA Bill state ---
   const [raProj, setRaProj] = useState(selectedProjectId || projects[0]?.id || '');
@@ -676,7 +676,7 @@ export function OperationsScreen() {
                   </div>
                 </div>
                 <div className="font-bold text-slate-900">
-                  {formatINR(calcBoqValuePaise(b.executedQtyScaled || b.boqQtyScaled, b.boqRatePaise))}
+                  {formatINR(calcBoqValuePaise(b.executedQtyScaled ?? b.boqQtyScaled, b.boqRatePaise))}
                 </div>
               </div>
             ))}

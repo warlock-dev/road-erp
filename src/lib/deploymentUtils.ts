@@ -78,9 +78,9 @@ export function computeAssetDeployment(
 
   const currentProjectId = asset.currentProjectId || latest?.projectId || '';
   let deployedSince = asset.deployedSince || '';
-  if (!deployedSince && latest) {
-    // Walk back while at same project
-    let since = latest.date;
+  if (!deployedSince && latest && !asset.currentProjectId) {
+    // Walk back while at same inferred project
+    let since = '';
     for (let i = logs.length - 1; i >= 0; i--) {
       if (logs[i].projectId === currentProjectId) {
         since = logs[i].date;
@@ -123,8 +123,8 @@ export function computeStaffDeployment(
     person.currentProjectId || latest?.projectId || person.projectIds[0] || '';
 
   let deployedSince = person.deployedSince || '';
-  if (!deployedSince && latest) {
-    let since = latest.date;
+  if (!deployedSince && latest && !person.currentProjectId) {
+    let since = '';
     for (let i = presentRows.length - 1; i >= 0; i--) {
       if (presentRows[i].projectId === currentProjectId) {
         since = presentRows[i].date;

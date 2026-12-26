@@ -55,4 +55,19 @@ describe('deploymentUtils (Live Deployment Board)', () => {
     expect(info.deployedSince).toBe('2026-12-15');
     expect(info.daysAtSite).toBe(5);
   });
+
+  it('regression: does not inherit old project date when currentProjectId overrides inference', () => {
+    const asset: Asset = {
+      id: 'a1', code: '0963', name: 'JCB', type: 'jcb', ownership: 'own',
+      currentProjectId: 'pB',
+      active: true, deleted: false, clientCreatedAt: '',
+    };
+    const logs: MachineLog[] = [
+      { id: 'l1', date: '2026-12-01', fy: '2026-27', projectId: 'pA', assetId: 'a1', status: 'working', runningMinutes: 120, dieselMl: 10000, createdBy: 'u', deleted: false, clientCreatedAt: '1' },
+    ];
+    const info = computeAssetDeployment(asset, logs, projects, '2026-12-20');
+    expect(info.currentProjectId).toBe('pB');
+    expect(info.deployedSince).toBe('');
+    expect(info.daysAtSite).toBe(0);
+  });
 });

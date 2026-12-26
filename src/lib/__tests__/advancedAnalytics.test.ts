@@ -125,4 +125,53 @@ describe('advancedAnalytics (#11, #12, #13, #14)', () => {
     expect(pnl[0].totalCostPaise).toBe(345000);
     expect(pnl[0].costPerHourPaise).toBe(172500);
   });
+
+  it('regression: catches same-day meter rollback, scopes dup challans per supplier, respects opening balance, and uses word-boundary code', () => {
+    // 1) Same-day rollback (morning 100->110, afternoon 90->100) MUST NOT be hidden by openReading sorting!
+    const sameDayGaps = detectMeterGaps(
+      [{ id: 'a1', name: 'JCB', code: '0963' }],
+      [
+        { id: 'm1', assetId: 'a1', date: '2026-02-01', openReadingTenths: 1000, closeReadingTenths: 1100, clientCreatedAt: '2026-02-01T08:00:00Z' },
+        { id: 'm2', assetId: 'a1', date: '2026-02-01', openReadingTenths: 900, closeReadingTenths: 1000, clientCreatedAt: '2026-02-01T16:00:00Z' },
+      ]
+    );
+    expect(sameDayGaps.length).toBe(1);
+    expect(sameDayGaps[0].kind).toBe('rollback');
+    expect(sameDayGaps[0].gapTenths).toBe(-200);
+
+    // 2) Two DIFFERENT crushers reusing challan "101" must NOT falsely flag duplicate!
+    const crossSup = findDuplicateChallanSlips(
+      [
+        { date: '2026-02-01', projectId: 'p1', partyId: 'supA', challanOrRstNo: '101' },
+        { date: '2026-02-01', projectId: 'p1', partyId: 'supB', challanOrRstNo: '101' },
+      ],
+      []
+    );
+    expect(crossSup.filter((f) => f.kind === 'challan').length).toBe(0);
+
+    // 3) Paying an opening balance supplier with 0 new slips must NOT falsely flag 'paid_without_slip'!
+    const recon = computeSupplierReconciliation(
+      [{ id: 's1', name: 'Old Crusher', type: 'crusher', openingBalancePaise: 500000 }],
+      [],
+      [],
+      [{ partyId: 's1', direction: 'paid_or_adv', amountPaise: 300000, sourceType: 'cash_entry' }]
+    );
+    expect(recon[0].flag).toBe('ok');
+
+    // 4) Generic name "JCB" repair cash must NOT double-count onto JCB #2 (code 1184)!
+    const pnl = computeMachinePnL(
+      [
+        { id: 'a1', name: 'JCB', code: '0963', type: 'jcb', ownership: 'own' },
+        { id: 'a2', name: 'JCB', code: '1184', type: 'jcb', ownership: 'own' },
+      ],
+      [
+        { assetId: 'a1', projectId: 'p1', runningMinutes: 60, dieselMl: 5000 },
+        { assetId: 'a2', projectId: 'p1', runningMinutes: 60, dieselMl: 5000 },
+      ],
+      [],
+      [{ entryType: 'expense', costBucket: 'machine', amountPaise: 40000, particular: 'JCB 0963 hose repair' }]
+    );
+    expect(pnl.find((x) => x.assetId === 'a1')?.repairCashPaise).toBe(40000);
+    expect(pnl.find((x) => x.assetId === 'a2')?.repairCashPaise).toBe(0);
+  });
 });

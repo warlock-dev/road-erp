@@ -121,7 +121,7 @@ export function SettingsScreen() {
     try {
       await saveCompanySettings(profile, settings, {
         companyName: companyName.trim() || 'Road Construction ERP',
-        fyStartMonth: 4,
+        fyStartMonth: settings.fyStartMonth || 4,
         lockedUntilDate: lockedUntilDate || '',
         cashAlertThresholdPaise: Math.max(0, toPaise(cashThresh)),
         backdatedDaysThreshold: Math.max(0, Math.round(Number(backdatedDays) || 0)),
@@ -309,7 +309,9 @@ export function SettingsScreen() {
                     disabled={u.uid === profile?.uid}
                     value={u.role}
                     onChange={(e) =>
-                      updateUserByOwner(profile!, u.uid, u, { role: e.target.value as UserRole })
+                      updateUserByOwner(profile!, u.uid, u, { role: e.target.value as UserRole }).catch((err) =>
+                        window.alert(err instanceof Error ? err.message : 'Role update failed')
+                      )
                     }
                     className="input-field w-32 py-1.5 text-xs"
                   >
@@ -336,7 +338,9 @@ export function SettingsScreen() {
                     value={u.projectIds || []}
                     onChange={(e) => {
                       const vals = Array.from(e.target.selectedOptions).map((o) => o.value);
-                      updateUserByOwner(profile!, u.uid, u, { projectIds: vals });
+                      updateUserByOwner(profile!, u.uid, u, { projectIds: vals }).catch((err) =>
+                        window.alert(err instanceof Error ? err.message : 'Project assignment failed')
+                      );
                     }}
                     className="input-field h-14 w-40 py-1 text-[11px]"
                     title="Ctrl/Cmd click to assign projects"
@@ -348,7 +352,11 @@ export function SettingsScreen() {
                   <button
                     type="button"
                     disabled={u.uid === profile?.uid}
-                    onClick={() => updateUserByOwner(profile!, u.uid, u, { active: !u.active })}
+                    onClick={() =>
+                      updateUserByOwner(profile!, u.uid, u, { active: !u.active }).catch((err) =>
+                        window.alert(err instanceof Error ? err.message : 'Status update failed')
+                      )
+                    }
                     className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
                       u.active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
                     }`}

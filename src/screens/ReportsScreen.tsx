@@ -60,7 +60,8 @@ export function ReportsScreen() {
   };
 
   const monthStart = `${today.slice(0, 7)}-01`;
-  const fyStart = `${Number(today.slice(5, 7)) >= 4 ? Number(today.slice(0, 4)) : Number(today.slice(0, 4)) - 1}-04-01`;
+  const fyM = app.settings.fyStartMonth || 4;
+  const fyStart = `${Number(today.slice(5, 7)) >= fyM ? Number(today.slice(0, 4)) : Number(today.slice(0, 4)) - 1}-${String(fyM).padStart(2, '0')}-01`;
 
   const cards = [
     {

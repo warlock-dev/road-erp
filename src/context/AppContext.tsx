@@ -436,9 +436,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsubs.forEach((u) => u());
   }, [authUser, profile?.active]);
 
-  // Reset lazy listeners if role/projects/misc-visibility change
+  // Reset lazy listeners & clear stale restricted arrays if role/projects/misc-visibility change
   useEffect(() => {
     clearAllSubs();
+    setCashEntries([]);
+    setPartyLedger([]);
+    setSubcontracts([]);
+    setSubcontractEntries([]);
+    setAttendance([]);
+    setPaymentRuns([]);
+    setFuelPurchases([]);
+    setMachineLogs([]);
+    setProcurements([]);
+    setStockMovements([]);
+    setSiteTransfers([]);
+    setHmpLogs([]);
+    setDispatchTrips([]);
+    setBoqItems([]);
+    setDprEntries([]);
+    setRentContracts([]);
+    setRentDues([]);
+    setRaBills([]);
+    setCashCloses([]);
+    setExtraClaims([]);
   }, [profile?.role, profile?.cashHolderId, projectIdsKey, settings.miscDemandVisibility]);
 
   // Cleanup lazy listeners on unmount
@@ -459,7 +479,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const isMunshi = profile.role === 'munshi';
     const hasProjects = profile.projectIds.length > 0;
-    const assignedProjects = profile.projectIds.slice(0, 10);
+    const assignedProjects = profile.projectIds.slice(0, 30);
     const canSeeMisc =
       profile.role === 'owner' ||
       (profile.role === 'accountant' && settings.miscDemandVisibility === 'owner_accountant');
@@ -752,21 +772,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return m;
   }, [summaryBalances]);
 
-  const getHolderBalancePaise = (holderId: string): number => {
-    if (balanceMap.has(`holder_${holderId}`)) {
-      return balanceMap.get(`holder_${holderId}`) ?? 0;
-    }
-    const holder = cashHolders.find((h) => h.id === holderId);
-    return holder?.openingPaise ?? 0;
-  };
+  const getHolderBalancePaise = useCallback(
+    (holderId: string): number => {
+      if (balanceMap.has(`holder_${holderId}`)) {
+        return balanceMap.get(`holder_${holderId}`) ?? 0;
+      }
+      const holder = cashHolders.find((h) => h.id === holderId);
+      return holder?.openingPaise ?? 0;
+    },
+    [balanceMap, cashHolders]
+  );
 
-  const getPartyBalancePaise = (partyId: string): number => {
-    if (balanceMap.has(`party_${partyId}`)) {
-      return balanceMap.get(`party_${partyId}`) ?? 0;
-    }
-    const party = parties.find((p) => p.id === partyId);
-    return party?.openingBalancePaise ?? 0;
-  };
+  const getPartyBalancePaise = useCallback(
+    (partyId: string): number => {
+      if (balanceMap.has(`party_${partyId}`)) {
+        return balanceMap.get(`party_${partyId}`) ?? 0;
+      }
+      const party = parties.find((p) => p.id === partyId);
+      return party?.openingBalancePaise ?? 0;
+    },
+    [balanceMap, parties]
+  );
 
   const hasPendingWrites = Object.values(pendingMap).some(Boolean);
   const fromCache = Object.values(cacheMap).some(Boolean);

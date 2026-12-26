@@ -405,19 +405,27 @@ export function FleetScreen() {
     if (!targetId) return;
     const prev = machineLogs
       .filter((l) => !l.deleted && l.assetId === targetId)
-      .sort((a, b) => b.date.localeCompare(a.date))[0];
+      .sort((a, b) =>
+        a.date !== b.date
+          ? b.date.localeCompare(a.date)
+          : (b.clientCreatedAt || '').localeCompare(a.clientCreatedAt || '')
+      )[0];
     if (!prev) {
-      flash('No previous log found for this machine.');
+      setMOpen('');
+      setHBasis('');
+      setHRate('');
+      setFBagsPerTrip('');
+      flash('No previous log found for this machine (cleared old fields).');
       return;
     }
-    if (prev.closeReadingTenths !== undefined) {
-      setMOpen(fromReadingTenths(prev.closeReadingTenths));
-    }
-    if (prev.hireBasis) setHBasis(prev.hireBasis);
-    if (prev.hireRatePaise) setHRate(String(fromPaise(prev.hireRatePaise)));
-    if (prev.fioriTrips && prev.fioriCementBags) {
-      setFBagsPerTrip(String(Math.round(prev.fioriCementBags / prev.fioriTrips)));
-    }
+    setMOpen(prev.closeReadingTenths !== undefined ? fromReadingTenths(prev.closeReadingTenths) : '');
+    setHBasis(prev.hireBasis || '');
+    setHRate(prev.hireRatePaise ? String(fromPaise(prev.hireRatePaise)) : '');
+    setFBagsPerTrip(
+      prev.fioriTrips && prev.fioriCementBags
+        ? String(Math.round(prev.fioriCementBags / prev.fioriTrips))
+        : ''
+    );
     flash(`Pre-filled from ${formatDDMMYYYY(prev.date)} (open meter = ${fromReadingTenths(prev.closeReadingTenths) || '—'}).`);
   };
 
@@ -478,10 +486,16 @@ export function FleetScreen() {
       const dt = r.date || mDate || todayISO();
       const openT = toReadingTenths(r.open || '');
       const closeT = toReadingTenths(r.close || '');
+      if (openT !== undefined && closeT !== undefined && closeT < openT) {
+        throw new Error(`Close meter (${r.close}) cannot be less than Open meter (${r.open}) for ${asset.name}.`);
+      }
       const mins =
         openT !== undefined && closeT !== undefined
           ? meterTenthsToMinutes(openT, closeT)
           : hmToMinutes(r.hrs || '0', '0');
+      if (mins > 2880) {
+        throw new Error(`Running hours cannot exceed 48:00 for a single log (${asset.name}).`);
+      }
       const dMl = toMl(r.diesel || '0');
       if (mins === 0 && dMl === 0 && (r.status || 'working') === 'working') continue;
       await saveMachineLog(

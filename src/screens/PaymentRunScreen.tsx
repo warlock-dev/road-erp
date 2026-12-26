@@ -53,7 +53,7 @@ export function PaymentRunScreen() {
       const pLedger = partyLedger.filter(
         (l) => !l.deleted && l.partyId === p.id && (!selectedProjectId || l.projectId === selectedProjectId)
       );
-      const calc = computeWeeklyPayable(p.openingBalancePaise, pLedger, fromDate, toDate);
+      const calc = computeWeeklyPayable(selectedProjectId ? 0 : p.openingBalancePaise, pLedger, fromDate, toDate);
       if (
         calc.oldDuePaise === 0 &&
         calc.weekEarnedPaise === 0 &&

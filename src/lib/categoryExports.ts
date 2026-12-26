@@ -528,7 +528,7 @@ export function exportSubcontractsReport(
     const qty = fromQtyScaled(meas.reduce((s, e) => s + (e.qtyScaled || 0), 0));
     const earned = meas.reduce((s, e) => s + (e.amountPaise || 0), 0);
     const paid = partyLedger
-      .filter((l) => !l.deleted && l.partyId === sc.partyId && l.direction === 'paid_or_adv' && l.sourceType !== 'subcontract' && l.sourceType !== 'opening' && l.projectId === sc.projectId && (!l.subcontractId || l.subcontractId === sc.id))
+      .filter((l) => !l.deleted && l.partyId === sc.partyId && l.direction === 'paid_or_adv' && l.sourceType !== 'subcontract' && l.sourceType !== 'opening' && l.projectId === sc.projectId && (!l.subcontractId || l.subcontractId === sc.id) && matchesDate(l.date, f))
       .reduce((s, l) => s + l.amountPaise, 0);
     const bal = (sc.openingBalancePaise || 0) + earned - paid;
     return { sc, pName: parties.find((p) => p.id === sc.partyId)?.name || 'Subcontractor', qty, earned, paid, bal };
@@ -691,7 +691,12 @@ export function exportStockTransfersReport(
   stockMovements: StockMovement[],
   materials: Material[]
 ) {
-  const trs = siteTransfers.filter((t) => !t.deleted && matchesDate(t.dateSent, f));
+  const trs = siteTransfers.filter(
+    (t) =>
+      !t.deleted &&
+      matchesDate(t.dateSent, f) &&
+      (!f.projectId || t.fromProjectId === f.projectId || t.toProjectId === f.projectId)
+  );
   if (format === 'excel') {
     exportToExcel(`stock-transfers-${fileStamp(f)}.xlsx`, [
       {

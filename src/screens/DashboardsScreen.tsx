@@ -30,7 +30,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { formatINR, fromPaise } from '../lib/money';
 import { todayISO } from '../lib/dates';
-import { isCashInflow, canAccessMiscDemand } from '../lib/schema';
+import { canAccessMiscDemand } from '../lib/schema';
 import {
   calcBilledPct,
   calcBoqValuePaise,
@@ -135,7 +135,8 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
           (x) =>
             !x.deleted &&
             x.projectId === proj.id &&
-            !isCashInflow(x.entryType) &&
+            x.entryType === 'expense' &&
+            !x.linkedRef &&
             x.costBucket === 'overhead'
         )
         .reduce((s, x) => s + x.amountPaise, 0);
@@ -148,7 +149,8 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
               (x) =>
                 !x.deleted &&
                 x.projectId === proj.id &&
-                !isCashInflow(x.entryType) &&
+                x.entryType === 'expense' &&
+                !x.linkedRef &&
                 x.costBucket === 'misc_demand'
             )
             .reduce((s, x) => s + x.amountPaise, 0)

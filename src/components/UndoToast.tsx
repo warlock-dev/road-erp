@@ -18,17 +18,16 @@ export function UndoToast({
     if (!message) return;
     setLeft(seconds);
     const iv = setInterval(() => {
-      setLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(iv);
-          onDismiss();
-          return 0;
-        }
-        return prev - 1;
-      });
+      setLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(iv);
   }, [message, seconds]);
+
+  useEffect(() => {
+    if (message && left === 0) {
+      onDismiss();
+    }
+  }, [left, message, onDismiss]);
 
   if (!message) return null;
 

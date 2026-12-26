@@ -58,21 +58,25 @@ export function GlobalSearchModal({
     const out: SearchResult[] = [];
 
     for (const p of projects) {
+      if (p.deleted) continue;
       if (p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || (p.workOrderNo || '').toLowerCase().includes(q)) {
         out.push({ id: `pr_${p.id}`, group: 'Project', title: p.name, subtitle: `${p.code}${p.workOrderNo ? ` · WO: ${p.workOrderNo}` : ''}`, route: 'dashboards' });
       }
     }
     for (const p of parties) {
+      if (p.deleted) continue;
       if (p.name.toLowerCase().includes(q) || (p.phone || '').includes(q) || p.type.toLowerCase().includes(q)) {
         out.push({ id: `pt_${p.id}`, group: 'Party', title: p.name, subtitle: `${p.type}${p.phone ? ` · ${p.phone}` : ''}`, route: 'ledgers' });
       }
     }
     for (const a of assets) {
+      if (a.deleted) continue;
       if (a.name.toLowerCase().includes(q) || a.code.toLowerCase().includes(q) || a.type.toLowerCase().includes(q)) {
         out.push({ id: `as_${a.id}`, group: 'Vehicle / Machine', title: `${a.name} (${a.code})`, subtitle: `${a.type} · ${a.ownership}`, route: 'fleet' });
       }
     }
     for (const sc of subcontracts) {
+      if (sc.deleted) continue;
       const scParty = parties.find((p) => p.id === sc.partyId)?.name || '';
       if (scParty.toLowerCase().includes(q) || sc.description.toLowerCase().includes(q) || sc.workType.toLowerCase().includes(q)) {
         out.push({ id: `sc_${sc.id}`, group: 'Subcontract', title: `${scParty || 'Subcontractor'} — ${sc.workType}`, subtitle: sc.description, route: 'subcontracts' });
@@ -107,6 +111,7 @@ export function GlobalSearchModal({
       }
     }
     for (const c of cashEntries) {
+      if (c.deleted) continue;
       const cParty = c.partyId ? parties.find((p) => p.id === c.partyId)?.name || '' : '';
       if (c.particular.toLowerCase().includes(q) || cParty.toLowerCase().includes(q)) {
         out.push({
@@ -155,7 +160,7 @@ export function GlobalSearchModal({
         <div className="max-h-[60vh] overflow-y-auto p-2">
           {query.trim().length < 2 ? (
             <p className="px-3 py-8 text-center text-xs text-slate-400">
-              Type at least 2 characters — scans loaded projects, parties, vehicles, challans, slips, subcontracts &amp; cashbook at ₹0 extra read cost.
+              Type at least 2 characters — scans projects, parties, vehicles, challans, slips, subcontracts &amp; cashbook.
             </p>
           ) : results.length === 0 ? (
             <p className="px-3 py-8 text-center text-xs text-slate-500">

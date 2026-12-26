@@ -79,7 +79,8 @@ export function LedgersScreen() {
 
     let running = 0;
     const hasOpeningDoc = entries.some((e) => e.sourceType === 'opening');
-    if (!hasOpeningDoc && selectedParty.openingBalancePaise) {
+    // Only inject global party openingBalancePaise when viewing ALL projects (avoid cloning global opening onto a single project!)
+    if (!selectedProjectId && !hasOpeningDoc && selectedParty.openingBalancePaise) {
       running = selectedParty.openingBalancePaise;
     }
     return entries.map((e) => {
@@ -201,7 +202,9 @@ export function LedgersScreen() {
                   companyName: settings.companyName,
                   partyName: selectedParty.name,
                   dateISO: todayISO(),
-                  balancePaise: bal,
+                  balancePaise: selectedProjectId
+                    ? drillRows[drillRows.length - 1]?.runningPaise ?? 0
+                    : bal,
                   recentLines: drillRows,
                 }),
                 selectedParty.phone

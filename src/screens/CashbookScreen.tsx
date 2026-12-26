@@ -14,7 +14,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, formatINRPdf, parseStrictRupeeInput, fromPaise } from '../lib/money';
-import { formatDDMMYYYY, isDateLocked, todayISO } from '../lib/dates';
+import { formatDDMMYYYY, getFY, isDateLocked, todayISO } from '../lib/dates';
 import { newClientId } from '../lib/ids';
 import {
   CASH_ENTRY_TYPES,
@@ -249,8 +249,8 @@ export function CashbookScreen() {
     e.preventDefault();
     if (!profile || !closeHolderId) return;
     const parsed = parseStrictRupeeInput(closeActualInput);
-    if (!parsed.valid) {
-      window.alert('Enter actual cash counted in pocket.');
+    if (!parsed.valid || parsed.paise < 0) {
+      window.alert('Enter a valid non-negative cash amount counted in pocket.');
       return;
     }
     const expected = getHolderBalancePaise(closeHolderId);
@@ -261,7 +261,7 @@ export function CashbookScreen() {
       await saveCashClose(profile, settings, {
         id: `cc_${closeHolderId}_${today}`,
         date: today,
-        fy: today.slice(5, 7) >= '04' ? `${today.slice(0, 4)}-${String(Number(today.slice(2, 4)) + 1).padStart(2, '0')}` : `${Number(today.slice(0, 4)) - 1}-${today.slice(2, 4)}`,
+        fy: getFY(today, settings.fyStartMonth),
         holderId: closeHolderId,
         holderName: holder?.name,
         expectedPaise: expected,

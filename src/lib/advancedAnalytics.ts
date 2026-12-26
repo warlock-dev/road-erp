@@ -237,7 +237,7 @@ export interface SupplierReconRow {
 }
 
 export function computeSupplierReconciliation(
-  parties: Array<{ id: string; name: string; type: string; deleted?: boolean }>,
+  parties: Array<{ id: string; name: string; type: string; openingBalancePaise?: number; deleted?: boolean }>,
   procurements: Array<{ partyId: string; amountPaise: number; deleted?: boolean }>,
   fuelPurchases: Array<{ pumpPartyId?: string; amountPaise: number; deleted?: boolean }>,
   partyLedger: Array<{
@@ -259,6 +259,8 @@ export function computeSupplierReconciliation(
     const slipValuePaise =
       pSlips.reduce((s, x) => s + (x.amountPaise || 0), 0) +
       fSlips.reduce((s, x) => s + (x.amountPaise || 0), 0);
+    const openingDuePaise = Math.max(0, p.openingBalancePaise || 0);
+    const totalBilledPaise = slipValuePaise + openingDuePaise;
 
     const paidPaise = partyLedger
       .filter((l) => !l.deleted && l.partyId === p.id && l.direction === 'paid_or_adv' && l.sourceType !== 'opening')
@@ -266,10 +268,10 @@ export function computeSupplierReconciliation(
 
     if (slipCount === 0 && paidPaise === 0) continue;
 
-    const netGapPaise = slipValuePaise - paidPaise;
+    const netGapPaise = totalBilledPaise - paidPaise;
     let flag: SupplierReconRow['flag'] = 'ok';
-    if (paidPaise > 0 && slipCount === 0) flag = 'paid_without_slip';
-    else if (paidPaise > slipValuePaise && slipValuePaise > 0) flag = 'overpaid_vs_slips';
+    if (paidPaise > 0 && slipCount === 0 && openingDuePaise === 0) flag = 'paid_without_slip';
+    else if (paidPaise > totalBilledPaise && totalBilledPaise > 0) flag = 'overpaid_vs_slips';
 
     out.push({
       partyId: p.id,
@@ -303,6 +305,8 @@ export function findDuplicateChallanSlips(
   procurements: Array<{
     date: string;
     projectId: string;
+    partyId?: string;
+    partyName?: string;
     challanNo?: string;
     challanOrRstNo?: string;
     vehicleCode?: string;
@@ -312,36 +316,42 @@ export function findDuplicateChallanSlips(
   fuelPurchases: Array<{
     date: string;
     projectId: string;
+    pumpPartyId?: string;
+    pumpName?: string;
     slipNo?: string;
     deleted?: boolean;
   }>
 ): DuplicateSlipFlag[] {
   const flags: DuplicateSlipFlag[] = [];
 
-  // 1) Duplicate challan / fuel slip numbers across ALL projects
-  const challanMap = new Map<string, Array<{ date: string; projectId: string; src: string }>>();
+  // 1) Duplicate challan / fuel slip numbers PER SUPPLIER across ALL projects (avoids false positives across different crushers/pumps)
+  const challanMap = new Map<string, Array<{ date: string; projectId: string; src: string; display: string }>>();
   for (const p of procurements) {
     if (p.deleted) continue;
     const norm = (p.challanOrRstNo || p.challanNo || '').trim().toUpperCase().replace(/\s+/g, '');
     if (!norm) continue;
-    const arr = challanMap.get(norm) || [];
-    arr.push({ date: p.date, projectId: p.projectId, src: 'Procurement' });
-    challanMap.set(norm, arr);
+    const sup = (p.partyId || p.partyName || '').trim().toUpperCase();
+    const mapKey = `PROC:${sup}:${norm}`;
+    const arr = challanMap.get(mapKey) || [];
+    arr.push({ date: p.date, projectId: p.projectId, src: 'Procurement', display: norm });
+    challanMap.set(mapKey, arr);
   }
   for (const f of fuelPurchases) {
     if (f.deleted) continue;
     const norm = (f.slipNo || '').trim().toUpperCase().replace(/\s+/g, '');
     if (!norm) continue;
-    const arr = challanMap.get(`FUEL:${norm}`) || [];
-    arr.push({ date: f.date, projectId: f.projectId, src: 'Fuel' });
-    challanMap.set(`FUEL:${norm}`, arr);
+    const pump = (f.pumpPartyId || f.pumpName || '').trim().toUpperCase();
+    const mapKey = `FUEL:${pump}:${norm}`;
+    const arr = challanMap.get(mapKey) || [];
+    arr.push({ date: f.date, projectId: f.projectId, src: 'Fuel', display: norm });
+    challanMap.set(mapKey, arr);
   }
 
-  for (const [key, list] of challanMap.entries()) {
+  for (const [, list] of challanMap.entries()) {
     if (list.length > 1) {
       flags.push({
         kind: 'challan',
-        key: key.replace(/^FUEL:/, ''),
+        key: list[0].display,
         count: list.length,
         dates: Array.from(new Set(list.map((x) => x.date))),
         projects: Array.from(new Set(list.map((x) => x.projectId))),
@@ -422,10 +432,10 @@ export function detectMeterGaps(
       )
       .sort((x, y) => {
         if (x.date !== y.date) return x.date.localeCompare(y.date);
-        const xo = x.openReadingTenths ?? 0;
-        const yo = y.openReadingTenths ?? 0;
-        if (xo !== yo) return xo - yo;
-        return (x.clientCreatedAt || '').localeCompare(y.clientCreatedAt || '');
+        // Sort by creation timestamp first so same-day rollbacks (100->110 then 90->100) are NEVER hidden!
+        const tCmp = (x.clientCreatedAt || '').localeCompare(y.clientCreatedAt || '');
+        if (tCmp !== 0) return tCmp;
+        return (x.openReadingTenths ?? 0) - (y.openReadingTenths ?? 0);
       });
 
     for (let i = 1; i < logs.length; i++) {
@@ -585,11 +595,12 @@ export function computeMachinePnL(
     const dieselCostPaise = Math.round(dieselMl * avgPaisePerMl);
 
     const codeNorm = a.code.trim().toLowerCase();
-    const nameNorm = a.name.trim().toLowerCase();
+    const esc = codeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const codeRe = codeNorm.length >= 3 ? new RegExp(`\\b${esc}\\b`, 'i') : null;
     const repairCashPaise = machineCash
       .filter((c) => {
-        const text = (c.particular || '').toLowerCase();
-        return (codeNorm.length >= 3 && text.includes(codeNorm)) || (nameNorm.length >= 3 && text.includes(nameNorm));
+        const text = c.particular || '';
+        return codeRe ? codeRe.test(text) : false;
       })
       .reduce((s, c) => s + (c.amountPaise || 0), 0);
 

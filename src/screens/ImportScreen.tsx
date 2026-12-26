@@ -13,7 +13,7 @@ import {
 } from '../lib/excel';
 import { calcFuelAmountPaise, meterTenthsToMinutes, toMl, toReadingTenths } from '../lib/fleetUtils';
 import { calcWeighbridgeNet, calcWeightAmountPaise } from '../lib/plantUtils';
-import { parseExcelDate, getFY, formatDDMMYYYY, toISODate, isValidCalendarDate } from '../lib/dates';
+import { parseExcelDate, getFY, formatDDMMYYYY, toISODate, isValidCalendarDate, todayISO } from '../lib/dates';
 import { toPaise, formatINR } from '../lib/money';
 import { makeImportDocId, newClientId } from '../lib/ids';
 import {
@@ -83,7 +83,7 @@ export function ImportScreen() {
   const [colPhone, setColPhone] = useState(-1);
   const [colOpening, setColOpening] = useState(-1);
   // Phase 2 Attendance Grid & Subcontract history mapping
-  const [attMonth, setAttMonth] = useState(() => new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [attMonth, setAttMonth] = useState(() => todayISO().slice(0, 7)); // IST-safe YYYY-MM
   const [colDayStart, setColDayStart] = useState(1); // 0-based column index of Day 1
   const [colWage, setColWage] = useState(-1);
   const [targetSubcontractId, setTargetSubcontractId] = useState('');
@@ -197,6 +197,10 @@ export function ImportScreen() {
         return null;
       };
 
+      // Local party lookup map updated immediately as parties are imported (avoids stale React state closure!)
+      const partyLookup = new Map<string, string>();
+      for (const p of parties) partyLookup.set(p.name.trim().toLowerCase(), p.id);
+
       // Order: parties first so names exist, then cashbook / fuel / machines / procurement
       const order: ImportKind[] = ['parties', 'cashbook', 'fuel', 'machines', 'procurement'];
       for (const wanted of order) {
@@ -235,7 +239,7 @@ export function ImportScreen() {
               if (!name) continue;
               const rt = String(cType >= 0 ? r[cType] : '').toLowerCase();
               const pType: PartyType = rt.includes('crush') ? 'crusher' : rt.includes('sand') ? 'sand' : rt.includes('cement') ? 'cement' : rt.includes('steel') ? 'steel' : rt.includes('bitu') ? 'bitumen' : rt.includes('pump') || rt.includes('fuel') ? 'fuel_pump' : rt.includes('hire') ? 'hire_owner' : rt.includes('sub') ? 'subcontractor' : rt.includes('land') ? 'landlord' : rt.includes('staff') ? 'staff' : rt.includes('labour') ? 'labour' : 'other';
-              list.push({
+              const newP: Party = {
                 id: makeImportDocId('party', workbook.fileName, sh.name, i + 1, name),
                 name,
                 type: pType,
@@ -247,7 +251,9 @@ export function ImportScreen() {
                 deleted: false,
                 importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },
                 clientCreatedAt: nowIso,
-              });
+              };
+              list.push(newP);
+              partyLookup.set(name.toLowerCase(), newP.id);
             }
             if (list.length > 0) {
               batchMeta.importedRows = list.length;
@@ -309,19 +315,24 @@ export function ImportScreen() {
               const pd = parseExcelDate(cDate >= 0 ? r[cDate] : '');
               const qtyMl = toMl(cLit >= 0 ? (r[cLit] as string | number) : 0);
               const rateP = toPaise(cRate >= 0 ? (r[cRate] as string | number) : 0);
-              if (!pd.iso || qtyMl <= 0) continue;
+              const amtP = calcFuelAmountPaise(qtyMl, rateP);
+              // Firestore rules require amountPaise > 0 — skip zero-rate fuel rows cleanly!
+              if (!pd.iso || qtyMl <= 0 || amtP <= 0) continue;
               const pumpName = String(cPump >= 0 ? r[cPump] : 'Fuel Pump').trim() || 'Fuel Pump';
+              const matchedPumpId =
+                partyLookup.get(pumpName.toLowerCase()) ||
+                makeImportDocId('party', workbook.fileName, 'auto_pump', 0, pumpName);
               list.push({
                 id: makeImportDocId('fuel', workbook.fileName, sh.name, i + 1, `${pd.iso}|${qtyMl}`),
                 date: pd.iso,
                 fy: getFY(pd.iso, settings.fyStartMonth),
                 projectId: defaultProj,
-                pumpPartyId: parties.find((p) => p.name.toLowerCase() === pumpName.toLowerCase())?.id || 'imp_pump',
+                pumpPartyId: matchedPumpId,
                 pumpName,
                 slipNo: cSlip >= 0 ? String(r[cSlip] ?? '').trim() || undefined : undefined,
                 qtyMl,
                 ratePaisePerL: rateP,
-                amountPaise: calcFuelAmountPaise(qtyMl, rateP),
+                amountPaise: amtP,
                 paymentType: 'credit',
                 createdBy: profile.uid,
                 deleted: false,
@@ -354,14 +365,15 @@ export function ImportScreen() {
               const mins = openT !== undefined && closeT !== undefined && closeT > openT ? meterTenthsToMinutes(openT, closeT) : Math.round(hrs * 60);
               const dMl = toMl(cDsl >= 0 ? (r[cDsl] as string | number) : 0);
               const matched = assets.find((a) => mName.toLowerCase().includes(a.code.toLowerCase()) || mName.toLowerCase().includes(a.name.toLowerCase()));
+              const normVeh = matched?.code || normalizeVehicleCode(mName);
               list.push({
                 id: makeImportDocId('mlog', workbook.fileName, sh.name, i + 1, `${pd.iso}|${mName}`),
                 date: pd.iso,
                 fy: getFY(pd.iso, settings.fyStartMonth),
                 projectId: defaultProj,
-                assetId: matched?.id || 'imp_asset',
+                assetId: matched?.id || makeImportDocId('asset', workbook.fileName, 'auto_asset', 0, normVeh || mName),
                 assetName: matched?.name || mName,
-                assetCode: matched?.code || normalizeVehicleCode(mName),
+                assetCode: normVeh,
                 status: mins > 0 ? 'working' : 'no_work',
                 openReadingTenths: openT,
                 closeReadingTenths: closeT,
@@ -400,26 +412,29 @@ export function ImportScreen() {
               const rateP = toPaise(cRate >= 0 ? (r[cRate] as string | number) : 0);
               const qtyVal = netKg > 0 ? netKg / 1000 : Number(cQty >= 0 ? r[cQty] : 0) || 0;
               if (qtyVal <= 0) continue;
-              const matName = String(cMat >= 0 ? r[cMat] : 'Material').trim();
-              const supName = String(cSup >= 0 ? r[cSup] : 'Supplier').trim();
+              const matName = String(cMat >= 0 ? r[cMat] : 'Material').trim() || 'Material';
+              const supName = String(cSup >= 0 ? r[cSup] : 'Supplier').trim() || 'Supplier';
+              const qtyScaledVal = netKg > 0 ? netKg * 1000 : toQtyScaled(qtyVal);
+              const amtP = netKg > 0 ? calcWeightAmountPaise(netKg, rateP) : Math.round(qtyVal * rateP);
+              if (amtP <= 0) continue;
               list.push({
                 id: makeImportDocId('proc', workbook.fileName, sh.name, i + 1, `${pd.iso}|${qtyVal}`),
                 date: pd.iso,
                 fy: getFY(pd.iso, settings.fyStartMonth),
                 projectId: defaultProj,
-                partyId: parties.find((p) => p.name.toLowerCase() === supName.toLowerCase())?.id || 'imp_sup',
+                partyId: partyLookup.get(supName.toLowerCase()) || makeImportDocId('party', workbook.fileName, 'auto_sup', 0, supName),
                 partyName: supName,
-                materialId: materials.find((m) => m.name.toLowerCase() === matName.toLowerCase())?.id || 'imp_mat',
+                materialId: materials.find((m) => m.name.toLowerCase() === matName.toLowerCase())?.id || makeImportDocId('material', workbook.fileName, 'auto_mat', 0, matName),
                 materialName: matName,
                 challanOrRstNo: cCh >= 0 ? String(r[cCh] ?? '').trim() || undefined : undefined,
                 vehicleCode: cVeh >= 0 ? normalizeVehicleCode(String(r[cVeh] ?? '')) || undefined : undefined,
                 grossKg: gross || undefined,
                 tareKg: tare || undefined,
                 netKg: netKg || undefined,
-                qtyScaled: toQtyScaled(qtyVal),
-                unit: netKg > 0 ? 'MT' : 'unit',
+                qtyScaled: qtyScaledVal,
+                unit: netKg > 0 ? 'kg' : 'unit',
                 ratePaise: rateP,
-                amountPaise: netKg > 0 ? calcWeightAmountPaise(netKg, rateP) : Math.round(qtyVal * rateP),
+                amountPaise: amtP,
                 createdBy: profile.uid,
                 deleted: false,
                 importMeta: { batchId, fileName: workbook.fileName, sheetName: sh.name, rowNumber: i + 1, importedAt: nowIso, importedBy: profile.uid },

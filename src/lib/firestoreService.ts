@@ -437,7 +437,7 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
       }
       batch.set(doc(firestore, 'summaryDaily', oldDayId), oldDailyPatch, { merge: true });
     }
-    if (oldEntry.partyId) {
+    if (oldEntry.partyId && !oldEntry.linkedRef && !isCashInflow(oldEntry.entryType)) {
       // Soft-delete previous linked partyLedger entry and reverse party balance delta
       batch.set(
         doc(firestore, 'partyLedger', `pl_${oldEntry.id}`),
@@ -501,8 +501,8 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
     }
   }
 
-  // 5. Auto-post to partyLedger if a party is attached on an outflow (expense / advance / payment)
-  if (fullEntry.partyId && !isCashInflow(fullEntry.entryType)) {
+  // 5. Auto-post to partyLedger if a party is attached on an outflow (expense / advance / payment, unlinked)
+  if (fullEntry.partyId && !fullEntry.linkedRef && !isCashInflow(fullEntry.entryType)) {
     const ledgerId = `pl_${fullEntry.id}`;
     const existingPl = oldEntry
       ? await getExistingClientCreatedAt('partyLedger', ledgerId, fullEntry.clientCreatedAt)
@@ -578,33 +578,81 @@ export async function saveCashEntry(input: SaveCashEntryInput): Promise<{ alertM
         { merge: true }
       );
     } else if (oldEntry.entryType === 'handover_out' && oldEntry.counterpartHolderId) {
-      const amtDiff = fullEntry.amountPaise - oldEntry.amountPaise;
-      batch.set(
-        doc(firestore, 'cashEntries', pairId),
-        cleanUndefined({
-          date: fullEntry.date,
-          fy,
-          amountPaise: fullEntry.amountPaise,
-          mode: fullEntry.mode,
-          particular: (fullEntry.particular || 'Cash handover received').slice(0, 500),
-          updatedAt: serverTimestamp(),
-        }),
-        { merge: true }
-      );
-      if (amtDiff !== 0) {
+      if (oldEntry.counterpartHolderId !== fullEntry.counterpartHolderId) {
+        batch.set(
+          doc(firestore, 'cashEntries', pairId),
+          { deleted: true, deletedReason: 'Handover recipient changed', updatedAt: serverTimestamp() },
+          { merge: true }
+        );
         batch.set(
           doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
           {
             id: `holder_${oldEntry.counterpartHolderId}`,
             entityType: 'holder',
             entityId: oldEntry.counterpartHolderId,
-            balancePaise: increment(amtDiff),
+            balancePaise: increment(-oldEntry.amountPaise),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
+        batch.set(
+          doc(firestore, 'summaryBalances', `holder_${fullEntry.counterpartHolderId}`),
+          {
+            id: `holder_${fullEntry.counterpartHolderId}`,
+            entityType: 'holder',
+            entityId: fullEntry.counterpartHolderId,
+            balancePaise: increment(fullEntry.amountPaise),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        const amtDiff = fullEntry.amountPaise - oldEntry.amountPaise;
+        batch.set(
+          doc(firestore, 'cashEntries', pairId),
+          cleanUndefined({
+            date: fullEntry.date,
+            fy,
+            amountPaise: fullEntry.amountPaise,
+            mode: fullEntry.mode,
+            particular: (fullEntry.particular || 'Cash handover received').slice(0, 500),
+            updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        if (amtDiff !== 0) {
+          batch.set(
+            doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
+            {
+              id: `holder_${oldEntry.counterpartHolderId}`,
+              entityType: 'holder',
+              entityId: oldEntry.counterpartHolderId,
+              balancePaise: increment(amtDiff),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
       }
     }
+  } else if (oldEntry?.entryType === 'handover_out' && oldEntry.counterpartHolderId) {
+    const oldPairId = `${oldEntry.id}_in`;
+    batch.set(
+      doc(firestore, 'cashEntries', oldPairId),
+      { deleted: true, deletedReason: 'Entry type changed from handover_out', updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    batch.set(
+      doc(firestore, 'summaryBalances', `holder_${oldEntry.counterpartHolderId}`),
+      {
+        id: `holder_${oldEntry.counterpartHolderId}`,
+        entityType: 'holder',
+        entityId: oldEntry.counterpartHolderId,
+        balancePaise: increment(-oldEntry.amountPaise),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   }
 
   // 7. Automated NON-BLOCKING red-flag alerts
@@ -763,7 +811,7 @@ export async function softDeleteCashEntry(
       { merge: true }
     );
   }
-  if (entry.partyId && !isCashInflow(entry.entryType)) {
+  if (entry.partyId && !entry.linkedRef && !isCashInflow(entry.entryType)) {
     batch.set(
       doc(firestore, 'partyLedger', `pl_${entry.id}`),
       { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
@@ -2194,6 +2242,19 @@ export async function softDeleteMachineLog(
       },
       { merge: true }
     );
+    batch.set(
+      doc(firestore, 'summaryDaily', `${log.projectId}_${log.date}`),
+      {
+        id: `${log.projectId}_${log.date}`,
+        projectId: log.projectId,
+        date: log.date,
+        fy: log.fy,
+        machinePaise: increment(-log.hireAmountPaise),
+        entryCount: increment(-1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   }
   appendAudit(batch, actor, 'delete', 'machineLogs', log.id, log, { ...log, deleted: true }, reason);
   await batch.commit();
@@ -2922,26 +2983,23 @@ export async function restoreSoftDeletedDoc(
         { merge: true }
       );
     }
-    if (ce.partyId && !ce.linkedRef) {
-      const partyDelta = inflow ? 0 : -ce.amountPaise;
+    if (ce.partyId && !ce.linkedRef && !inflow) {
       batch.set(
         doc(firestore, 'partyLedger', `pl_${ce.id}`),
         { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
         { merge: true }
       );
-      if (partyDelta !== 0) {
-        batch.set(
-          doc(firestore, 'summaryBalances', `party_${ce.partyId}`),
-          {
-            id: `party_${ce.partyId}`,
-            entityType: 'party',
-            entityId: ce.partyId,
-            balancePaise: increment(partyDelta),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
+      batch.set(
+        doc(firestore, 'summaryBalances', `party_${ce.partyId}`),
+        {
+          id: `party_${ce.partyId}`,
+          entityType: 'party',
+          entityId: ce.partyId,
+          balancePaise: increment(-ce.amountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     }
   } else if (colKey === 'fuelPurchases') {
     const fp = data as unknown as FuelPurchase;
@@ -2991,6 +3049,19 @@ export async function restoreSoftDeletedDoc(
         { merge: true }
       );
     }
+    batch.set(
+      doc(firestore, 'summaryDaily', `${fp.projectId}_${fp.date}`),
+      {
+        id: `${fp.projectId}_${fp.date}`,
+        projectId: fp.projectId,
+        date: fp.date,
+        fy: fp.fy,
+        dieselPaise: increment(fp.amountPaise),
+        entryCount: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } else if (colKey === 'machineLogs') {
     const ml = data as unknown as MachineLog;
     if (ml.dieselMl > 0) {
@@ -3001,6 +3072,70 @@ export async function restoreSoftDeletedDoc(
           entityType: 'tank',
           entityId: ml.projectId,
           balancePaise: increment(-ml.dieselMl),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    if (ml.ownerPartyId && ml.hireAmountPaise) {
+      batch.set(
+        doc(firestore, 'partyLedger', `pl_ml_${ml.id}`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryBalances', `party_${ml.ownerPartyId}`),
+        {
+          id: `party_${ml.ownerPartyId}`,
+          entityType: 'party',
+          entityId: ml.ownerPartyId,
+          balancePaise: increment(ml.hireAmountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryDaily', `${ml.projectId}_${ml.date}`),
+        {
+          id: `${ml.projectId}_${ml.date}`,
+          projectId: ml.projectId,
+          date: ml.date,
+          fy: ml.fy,
+          machinePaise: increment(ml.hireAmountPaise),
+          entryCount: increment(1),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } else if (colKey === 'subcontractEntries') {
+    const se = data as unknown as SubcontractEntry;
+    if (se.entryType === 'measurement' && se.amountPaise && se.amountPaise > 0) {
+      batch.set(
+        doc(firestore, 'partyLedger', `pl_sc_${se.id}`),
+        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryBalances', `party_${se.partyId}`),
+        {
+          id: `party_${se.partyId}`,
+          entityType: 'party',
+          entityId: se.partyId,
+          balancePaise: increment(se.amountPaise),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      batch.set(
+        doc(firestore, 'summaryDaily', `${se.projectId}_${se.date}`),
+        {
+          id: `${se.projectId}_${se.date}`,
+          projectId: se.projectId,
+          date: se.date,
+          fy: se.fy,
+          subcontractPaise: increment(se.amountPaise),
+          entryCount: increment(1),
           updatedAt: serverTimestamp(),
         },
         { merge: true }

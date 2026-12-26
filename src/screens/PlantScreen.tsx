@@ -74,6 +74,7 @@ export function PlantScreen() {
     dispatchTrips,
     machineLogs,
     fuelPurchases,
+    subcontractEntries,
     selectedProjectId,
   } = useApp();
   const { t } = useI18n();
@@ -593,9 +594,10 @@ export function PlantScreen() {
         const wb = gross > 0 && tare >= 0 ? calcWeighbridgeNet(gross, tare) : null;
         const netKg = wb && wb.computedNetKg > 0 ? wb.computedNetKg : 0;
         const ratePaise = toPaise(r.rate || '0');
-        const qtyVal = netKg > 0 ? netKg / 1000 : Number(r.qty) || 0;
-        if (qtyVal <= 0 || ratePaise <= 0) continue;
-        const amt = netKg > 0 ? calcWeightAmountPaise(netKg, ratePaise) : Math.round(qtyVal * ratePaise);
+        // Standardize weighbridge qty to kg * 1000 (matches handleSaveProcurement — prevents 1000x mismatch!)
+        const qtyScaledVal = netKg > 0 ? netKg * 1000 : toQtyScaled(r.qty || '0');
+        if (qtyScaledVal <= 0 || ratePaise <= 0) continue;
+        const amt = netKg > 0 ? calcWeightAmountPaise(netKg, ratePaise) : Math.round((Number(r.qty) || 0) * ratePaise);
         const proc: Procurement = {
           id: newClientId('proc'),
           date: dt,
@@ -605,13 +607,13 @@ export function PlantScreen() {
           partyName: party.name,
           materialId: mat.id,
           materialName: mat.name,
-          unit: mat.unit,
+          unit: netKg > 0 ? 'kg' : mat.unit,
           challanOrRstNo: r.challanNo?.trim() || undefined,
           vehicleCode: r.vehicle ? normalizeVehicleCode(r.vehicle) : undefined,
           grossKg: gross || undefined,
           tareKg: tare || undefined,
           netKg: netKg || undefined,
-          qtyScaled: toQtyScaled(String(qtyVal)),
+          qtyScaled: qtyScaledVal,
           ratePaise,
           loadingPaise: 0,
           amountPaise: amt,
@@ -683,7 +685,7 @@ export function PlantScreen() {
                 toDate: todayISO(),
               };
               if (tab === 'hmp') exportHmpReport('pdf', f, hmpLogs);
-              else if (tab === 'stock') exportCementReport('pdf', f, procurements, [], machineLogs, parties);
+              else if (tab === 'stock') exportCementReport('pdf', f, procurements, subcontractEntries, machineLogs, parties);
               else exportProcurementReport('pdf', f, procurements);
             }}
             className="btn-secondary"
