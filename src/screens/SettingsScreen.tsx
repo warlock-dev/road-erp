@@ -13,8 +13,12 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
-import { fromPaise, toPaise } from '../lib/money';
+import { formatINR, fromPaise, toPaise } from '../lib/money';
 import { todayISO } from '../lib/dates';
+import {
+  recalculateAllBalances,
+  type ReconcileReport,
+} from '../lib/reconcile';
 import {
   ROLES,
   type AuditLogEntry,
@@ -35,7 +39,7 @@ import {
 } from '../lib/firestoreService';
 import { downloadJson, exportToExcel } from '../lib/excel';
 
-type SettingsTab = 'alerts' | 'company' | 'users' | 'audit' | 'trash' | 'backup';
+type SettingsTab = 'alerts' | 'company' | 'users' | 'audit' | 'trash' | 'reconcile' | 'backup';
 
 export function SettingsScreen() {
   const { profile, settings, projects, cashHolders, alerts, signOut } = useApp();
@@ -43,6 +47,8 @@ export function SettingsScreen() {
   const [tab, setTab] = useState<SettingsTab>('alerts');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [recReport, setRecReport] = useState<ReconcileReport | null>(null);
+  const [recBusy, setRecBusy] = useState(false);
 
   const isOwner = profile?.role === 'owner';
   const isOwnerOrAcc = isOwner || profile?.role === 'accountant';
@@ -189,6 +195,7 @@ export function SettingsScreen() {
           { key: 'users', label: 'Users & Roles', icon: <Users className="h-3.5 w-3.5" />, show: isOwner },
           { key: 'audit', label: 'Audit Log', icon: <History className="h-3.5 w-3.5" />, show: isOwnerOrAcc },
           { key: 'trash', label: 'Deleted / Trash', icon: <Trash2 className="h-3.5 w-3.5" />, show: isOwner },
+          { key: 'reconcile', label: 'Recalculate', icon: <RotateCcw className="h-3.5 w-3.5" />, show: isOwner },
           { key: 'backup', label: 'Backup', icon: <Download className="h-3.5 w-3.5" />, show: isOwnerOrAcc },
         ]
           .filter((x) => x.show)
@@ -529,6 +536,163 @@ export function SettingsScreen() {
               ))
             )}
           </div>
+        </div>
+      )}
+
+      {/* OWNER-ONLY RECALCULATE BALANCES & DAMAGED RECORDS REPORT (ITEMS 1–3) */}
+      {tab === 'reconcile' && isOwner && (
+        <div className="space-y-4">
+          <div className="card space-y-3">
+            <h2 className="text-base font-bold text-slate-900">
+              Recalculate Balances (Dry Run + Apply)
+            </h2>
+            <p className="text-sm text-slate-600">
+              Recomputes every Cash Holder, Party, Site Diesel Tank, and Daily Summary strictly from source records. Always run a <b>Dry Run</b> first to inspect every difference and any historical records damaged by Items 1–3 before applying.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={recBusy}
+                onClick={async () => {
+                  if (!profile) return;
+                  setRecBusy(true);
+                  try {
+                    const rep = await recalculateAllBalances(profile, settings, true);
+                    setRecReport(rep);
+                    flash(
+                      `Dry run complete: ${rep.balanceDiffs.length} balance diffs, ${rep.dailyDiffs.length} daily diffs, ${rep.damaged.length} damaged records.`
+                    );
+                  } catch (e) {
+                    window.alert(e instanceof Error ? e.message : 'Dry run failed');
+                  } finally {
+                    setRecBusy(false);
+                  }
+                }}
+                className="btn-secondary"
+              >
+                <RotateCcw className="h-4 w-4" />
+                {recBusy ? 'Scanning...' : 'Run Dry Run Scan'}
+              </button>
+              {recReport &&
+                recReport.dryRun &&
+                (recReport.balanceDiffs.length > 0 || recReport.dailyDiffs.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={recBusy}
+                    onClick={async () => {
+                      if (!profile) return;
+                      if (
+                        !window.confirm(
+                          `Apply ${recReport.balanceDiffs.length} balance and ${recReport.dailyDiffs.length} daily summary fixes? This will be logged in auditLogs.`
+                        )
+                      ) {
+                        return;
+                      }
+                      setRecBusy(true);
+                      try {
+                        const rep = await recalculateAllBalances(profile, settings, false);
+                        setRecReport(rep);
+                        flash(`Applied ${rep.appliedCount} recalculated summary updates.`);
+                      } catch (e) {
+                        window.alert(e instanceof Error ? e.message : 'Apply failed');
+                      } finally {
+                        setRecBusy(false);
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Apply Fixes ({recReport.balanceDiffs.length + recReport.dailyDiffs.length})
+                  </button>
+                )}
+            </div>
+          </div>
+
+          {recReport && (
+            <>
+              <div className="card space-y-2 p-4">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Balance Differences ({recReport.balanceDiffs.length})
+                </h3>
+                {recReport.balanceDiffs.length === 0 ? (
+                  <p className="text-xs font-medium text-emerald-700">
+                    All holder, party, and tank balances match source records.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 text-slate-500">
+                        <tr>
+                          <th className="py-2 pr-3">Summary Key</th>
+                          <th className="py-2 pr-3 text-right">Stored</th>
+                          <th className="py-2 pr-3 text-right">Expected</th>
+                          <th className="py-2 text-right">Diff</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {recReport.balanceDiffs.map((b) => (
+                          <tr key={b.key}>
+                            <td className="py-2 pr-3 font-mono font-semibold text-slate-800">{b.key}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">
+                              {b.entityType === 'tank' ? `${b.storedPaise / 1000} L` : formatINR(b.storedPaise)}
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums font-semibold">
+                              {b.entityType === 'tank' ? `${b.expectedPaise / 1000} L` : formatINR(b.expectedPaise)}
+                            </td>
+                            <td className="py-2 text-right tabular-nums font-bold text-rose-700">
+                              {b.entityType === 'tank' ? `${b.diffPaise / 1000} L` : formatINR(b.diffPaise)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="card space-y-2 p-4">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Daily Summary Differences ({recReport.dailyDiffs.length})
+                </h3>
+                {recReport.dailyDiffs.length === 0 ? (
+                  <p className="text-xs font-medium text-emerald-700">
+                    All daily totals match source records.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {recReport.dailyDiffs.map((d) => (
+                      <li key={d.key} className="py-2">
+                        <span className="font-mono font-semibold text-slate-800">{d.key}</span>{' '}
+                        <span className="text-slate-500">({d.changedFields.join(', ')})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="card space-y-2 p-4">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Damaged Records Report — Items 1–3 ({recReport.damaged.length})
+                </h3>
+                {recReport.damaged.length === 0 ? (
+                  <p className="text-xs font-medium text-emerald-700">
+                    No handover or linkedRef damage detected.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {recReport.damaged.map((item, idx) => (
+                      <li key={`${item.docId}_${idx}`} className="py-2">
+                        <div className="font-semibold text-amber-800">
+                          {item.item} · <span className="font-mono">{item.docId}</span> ({item.date}, {formatINR(item.amountPaise)})
+                        </div>
+                        <div className="text-slate-600">{item.detail}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 
