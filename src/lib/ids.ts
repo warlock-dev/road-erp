@@ -33,7 +33,27 @@ export function deterministicHash(input: string): string {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
+/**
+ * Item 9: Import doc IDs intentionally EXCLUDE `workbookName` so renaming a file
+ * never duplicates already-imported rows. `workbookName` parameter is kept only
+ * for backwards signature compatibility.
+ */
 export function makeImportDocId(
+  kind: string,
+  _workbookName: string,
+  sheetName: string,
+  rowNumber: number,
+  fingerprint = ''
+): string {
+  const norm = `${kind}|${sheetName.trim().toLowerCase()}|${rowNumber}|${fingerprint.trim().toLowerCase()}`;
+  return `imp_${deterministicHash(norm)}`;
+}
+
+/**
+ * Legacy filename-inclusive ID matcher so rows imported before the Item 9 fix
+ * are still recognized as duplicates when re-importing.
+ */
+export function makeLegacyImportDocId(
   kind: string,
   workbookName: string,
   sheetName: string,

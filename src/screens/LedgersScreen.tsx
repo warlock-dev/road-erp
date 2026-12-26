@@ -73,7 +73,9 @@ export function LedgersScreen() {
       .filter(
         (e) =>
           e.partyId === selectedParty.id &&
-          (!selectedProjectId || e.projectId === selectedProjectId)
+          (!selectedProjectId ||
+            e.projectId === selectedProjectId ||
+            (!e.projectId && e.sourceType === 'payment_run'))
       )
       .sort((a, b) => (a.date === b.date ? a.clientCreatedAt.localeCompare(b.clientCreatedAt) : a.date.localeCompare(b.date)));
 

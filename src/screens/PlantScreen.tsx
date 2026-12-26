@@ -369,7 +369,7 @@ export function PlantScreen() {
         deleted: false,
         clientCreatedAt: new Date().toISOString(),
       };
-      await createSiteTransfer(profile, tr);
+      await createSiteTransfer(profile, tr, settings);
       setTrQty('');
       setTrItemName('');
       setTrRemarks('');
@@ -925,7 +925,7 @@ export function PlantScreen() {
                       onClick={async () => {
                         setBusy(true);
                         try {
-                          await confirmSiteTransfer(profile!, tr, 'confirmed', todayISO());
+                          await confirmSiteTransfer(profile!, tr, 'confirmed', todayISO(), settings);
                           flash('Transfer confirmed.');
                         } catch (err) {
                           window.alert(err instanceof Error ? err.message : 'Confirm failed');
@@ -943,7 +943,7 @@ export function PlantScreen() {
                       onClick={async () => {
                         setBusy(true);
                         try {
-                          await confirmSiteTransfer(profile!, tr, 'disputed', todayISO());
+                          await confirmSiteTransfer(profile!, tr, 'disputed', todayISO(), settings);
                           flash('Transfer marked disputed.');
                         } catch (err) {
                           window.alert(err instanceof Error ? err.message : 'Update failed');

@@ -431,7 +431,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       subscribeCollection<AliasEntry>('aliases', (items, p, c) => { setAliases(items); markMeta('aliases', p, c); }, { onError: onSubErr('aliases') }),
       subscribeCollection<AlertEntry>('alerts', (items, p, c) => { setAlerts(items); markMeta('alerts', p, c); }, { orderField: 'date', orderDir: 'desc', max: 300 }),
       subscribeCollection<SummaryBalance>('summaryBalances', (items, p, c) => { setSummaryBalances(items); markMeta('summaryBalances', p, c); }),
-      subscribeCollection<SummaryDaily>('summaryDaily', (items, p, c) => { setSummaryDaily(items); markMeta('summaryDaily', p, c); }, { orderField: 'date', orderDir: 'desc', max: 365 }),
+      subscribeCollection<SummaryDaily>('summaryDaily', (items, p, c) => { setSummaryDaily(items); markMeta('summaryDaily', p, c); }, { orderField: 'date', orderDir: 'desc', max: 2500 }),
     ];
     return () => unsubs.forEach((u) => u());
   }, [authUser, profile?.active]);

@@ -192,7 +192,7 @@ export function SubcontractsScreen() {
         deleted: false,
         clientCreatedAt: new Date().toISOString(),
       };
-      await saveSubcontract(profile, wo, null);
+      await saveSubcontract(profile, wo, null, undefined, settings);
       setShowNewWo(false);
       setWoDesc('');
       setWoRate('');
@@ -322,7 +322,7 @@ export function SubcontractsScreen() {
           { ratePaise: parsed.paise, effectiveFrom: revDate, reason: revReason.trim() || 'Rate revised' },
         ],
       };
-      await saveSubcontract(profile, updated, selectedSc, revReason);
+      await saveSubcontract(profile, updated, selectedSc, revReason, settings);
       setSelectedSc(updated);
       setShowRateRev(false);
       setRevRate('');

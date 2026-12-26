@@ -24,12 +24,14 @@ import {
   toQtyScaled,
 } from '../lib/subcontractUtils';
 import {
+  type Asset,
   type AttendanceRecord,
   type CashEntry,
   type CostBucket,
   type FuelPurchase,
   type ImportBatch,
   type MachineLog,
+  type Material,
   type Party,
   type PartyType,
   type PaymentMode,
@@ -44,6 +46,7 @@ import {
   commitPartiesImport,
   commitProcurementImport,
   commitSubcontractImport,
+  saveMasterDoc,
   subscribeCollection,
 } from '../lib/firestoreService';
 
@@ -340,9 +343,38 @@ export function ImportScreen() {
                 clientCreatedAt: nowIso,
               });
             }
+            // Item 10: auto-create missing pump party masters referenced by imported fuel rows
+            const createdPumpIds = new Set<string>();
+            for (const row of list) {
+              if (
+                !createdPumpIds.has(row.pumpPartyId) &&
+                !parties.some((p) => p.id === row.pumpPartyId) &&
+                !Array.from(partyLookup.values()).includes(row.pumpPartyId)
+              ) {
+                createdPumpIds.add(row.pumpPartyId);
+                await saveMasterDoc<Party>(
+                  'parties',
+                  profile,
+                  {
+                    id: row.pumpPartyId,
+                    name: row.pumpName || 'Fuel Pump',
+                    type: 'fuel_pump',
+                    projectIds: [defaultProj],
+                    openingBalancePaise: 0,
+                    openingDate: row.date,
+                    active: true,
+                    deleted: false,
+                    clientCreatedAt: nowIso,
+                  },
+                  null,
+                  'Auto-created during Excel fuel import'
+                );
+                partyLookup.set((row.pumpName || 'fuel pump').toLowerCase(), row.pumpPartyId);
+              }
+            }
             if (list.length > 0) {
               batchMeta.importedRows = list.length;
-              const res = await commitFuelImport(profile, batchMeta, list);
+              const res = await commitFuelImport(profile, batchMeta, list, { fyStartMonth: settings.fyStartMonth });
               summary.push(`Fuel: +${res.importedCount}`);
             }
           } else if (wanted === 'machines' && defaultProj) {
@@ -385,9 +417,34 @@ export function ImportScreen() {
                 clientCreatedAt: nowIso,
               });
             }
+            // Item 10: auto-create missing asset masters referenced by imported machine logs
+            const knownAssetIds = new Set(assets.map((a) => a.id));
+            for (const row of list) {
+              if (!knownAssetIds.has(row.assetId)) {
+                knownAssetIds.add(row.assetId);
+                await saveMasterDoc<Asset>(
+                  'assets',
+                  profile,
+                  {
+                    id: row.assetId,
+                    code: row.assetCode || 'UNIT',
+                    name: row.assetName || 'Imported Machine',
+                    type: 'other',
+                    ownership: 'own',
+                    currentProjectId: defaultProj,
+                    deployedSince: row.date,
+                    active: true,
+                    deleted: false,
+                    clientCreatedAt: nowIso,
+                  },
+                  null,
+                  'Auto-created during Excel machine import'
+                );
+              }
+            }
             if (list.length > 0) {
               batchMeta.importedRows = list.length;
-              const res = await commitMachineLogsImport(profile, batchMeta, list);
+              const res = await commitMachineLogsImport(profile, batchMeta, list, { fyStartMonth: settings.fyStartMonth });
               summary.push(`Machines: +${res.importedCount}`);
             }
           } else if (wanted === 'procurement' && defaultProj) {
@@ -441,9 +498,53 @@ export function ImportScreen() {
                 clientCreatedAt: nowIso,
               });
             }
+            // Item 10: auto-create missing supplier parties & materials referenced by imported procurements
+            const knownMatIds = new Set(materials.map((m) => m.id));
+            const knownPartyIds = new Set([...parties.map((p) => p.id), ...partyLookup.values()]);
+            for (const row of list) {
+              if (!knownPartyIds.has(row.partyId)) {
+                knownPartyIds.add(row.partyId);
+                await saveMasterDoc<Party>(
+                  'parties',
+                  profile,
+                  {
+                    id: row.partyId,
+                    name: row.partyName || 'Supplier',
+                    type: 'other',
+                    projectIds: [defaultProj],
+                    openingBalancePaise: 0,
+                    openingDate: row.date,
+                    active: true,
+                    deleted: false,
+                    clientCreatedAt: nowIso,
+                  },
+                  null,
+                  'Auto-created during Excel procurement import'
+                );
+                partyLookup.set((row.partyName || 'supplier').toLowerCase(), row.partyId);
+              }
+              if (!knownMatIds.has(row.materialId)) {
+                knownMatIds.add(row.materialId);
+                await saveMasterDoc<Material>(
+                  'materials',
+                  profile,
+                  {
+                    id: row.materialId,
+                    name: row.materialName || 'Material',
+                    category: 'consumable',
+                    unit: row.unit || 'unit',
+                    active: true,
+                    deleted: false,
+                    clientCreatedAt: nowIso,
+                  },
+                  null,
+                  'Auto-created during Excel procurement import'
+                );
+              }
+            }
             if (list.length > 0) {
               batchMeta.importedRows = list.length;
-              const res = await commitProcurementImport(profile, batchMeta, list);
+              const res = await commitProcurementImport(profile, batchMeta, list, { fyStartMonth: settings.fyStartMonth });
               summary.push(`Procurement: +${res.importedCount}`);
             }
           }

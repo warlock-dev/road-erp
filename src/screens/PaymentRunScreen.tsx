@@ -51,7 +51,12 @@ export function PaymentRunScreen() {
     const rows: PaymentRunLine[] = [];
     for (const p of parties) {
       const pLedger = partyLedger.filter(
-        (l) => !l.deleted && l.partyId === p.id && (!selectedProjectId || l.projectId === selectedProjectId)
+        (l) =>
+          !l.deleted &&
+          l.partyId === p.id &&
+          (!selectedProjectId ||
+            l.projectId === selectedProjectId ||
+            (!l.projectId && l.sourceType === 'payment_run'))
       );
       const calc = computeWeeklyPayable(selectedProjectId ? 0 : p.openingBalancePaise, pLedger, fromDate, toDate);
       if (
@@ -117,7 +122,21 @@ export function PaymentRunScreen() {
         deleted: false,
         clientCreatedAt: new Date().toISOString(),
       };
-      const res = await savePaymentRun(profile, settings, run);
+      // Item 7: infer projectId when an all-project payment run settles a party whose work is on 1 project
+      const partyProjectMap: Record<string, string | undefined> = {};
+      if (!selectedProjectId) {
+        for (const l of paidLines) {
+          const projSet = new Set(
+            partyLedger
+              .filter((r) => !r.deleted && r.partyId === l.partyId && r.projectId)
+              .map((r) => r.projectId as string)
+          );
+          if (projSet.size === 1) {
+            partyProjectMap[l.partyId] = Array.from(projSet)[0];
+          }
+        }
+      }
+      const res = await savePaymentRun(profile, settings, run, partyProjectMap);
       setPaidInputs({});
       setNotes({});
       setMsg(

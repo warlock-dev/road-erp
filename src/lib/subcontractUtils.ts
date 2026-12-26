@@ -143,6 +143,7 @@ export function computeWeeklyPayable(
   oldDuePaise: number;
   weekEarnedPaise: number;
   weekAdvPaise: number;
+  postToDatePaidPaise: number;
   payablePaise: number;
 } {
   const active = ledgerRows.filter((r) => !r.deleted);
@@ -151,6 +152,7 @@ export function computeWeeklyPayable(
   let oldDuePaise = hasOpeningDoc ? 0 : openingBalancePaise || 0;
   let weekEarnedPaise = 0;
   let weekAdvPaise = 0;
+  let postToDatePaidPaise = 0;
 
   for (const r of active) {
     const signed = r.direction === 'earned_or_billed' ? r.amountPaise : -r.amountPaise;
@@ -163,6 +165,9 @@ export function computeWeeklyPayable(
     } else if (r.date >= fromDate && r.date <= toDate) {
       if (r.direction === 'earned_or_billed') weekEarnedPaise += r.amountPaise;
       else weekAdvPaise += r.amountPaise;
+    } else if (r.date > toDate && r.direction === 'paid_or_adv') {
+      // Item 5: payments already made after toDate MUST reduce payable so we never pay twice!
+      postToDatePaidPaise += r.amountPaise;
     }
   }
 
@@ -170,6 +175,7 @@ export function computeWeeklyPayable(
     oldDuePaise,
     weekEarnedPaise,
     weekAdvPaise,
-    payablePaise: oldDuePaise + weekEarnedPaise - weekAdvPaise,
+    postToDatePaidPaise,
+    payablePaise: oldDuePaise + weekEarnedPaise - weekAdvPaise - postToDatePaidPaise,
   };
 }
