@@ -414,11 +414,11 @@ describe('Phase 0 — Healthy Baseline Accounting Invariants', () => {
   });
 });
 
-describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Phase 1)', () => {
+describe('Phase 1 — Verified Money Correctness Fixes (previously failing repros)', () => {
   beforeEach(seedBase);
 
   // Item 1: Editing an expense into handover_out creates no handover_in
-  it.fails('Item 1: editing an expense into handover_out must create paired handover_in', async () => {
+  it('Item 1: editing an expense into handover_out must create paired handover_in', async () => {
     await saveCashEntry({
       entry: {
         id: 'ce_e1',
@@ -460,7 +460,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 2: Changing a handover recipient leaves the pair under the old holder, marked deleted
-  it.fails('Item 2: changing handover recipient must create active handover_in for new holder', async () => {
+  it('Item 2: changing handover recipient must create active handover_in for new holder', async () => {
     await saveCashEntry({
       entry: {
         id: 'ce_h1',
@@ -501,7 +501,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 3: Editing a linked auto-created cash entry drops linkedRef and double-posts party payment
-  it.fails('Item 3: editing an auto-created cash entry must preserve linkedRef or be rejected', async () => {
+  it('Item 3: editing an auto-created cash entry must preserve linkedRef or be rejected', async () => {
     const fp: FuelPurchase = {
       id: 'fp_link1',
       date: '2026-04-06',
@@ -546,7 +546,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 4: Imports of attendance, subcontract, fuel, machine, procurement write NO effects
-  it.fails('Item 4a: commitAttendanceImport must post partyLedger, summaryBalances, summaryDaily', async () => {
+  it('Item 4a: commitAttendanceImport must post partyLedger, summaryBalances, summaryDaily', async () => {
     const rec: AttendanceRecord = {
       id: 'imp_att_1',
       date: '2026-04-06',
@@ -568,7 +568,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
-  it.fails('Item 4b: commitSubcontractImport must post partyLedger, summaryBalances, summaryDaily', async () => {
+  it('Item 4b: commitSubcontractImport must post partyLedger, summaryBalances, summaryDaily', async () => {
     const se: SubcontractEntry = {
       id: 'imp_sc_1',
       date: '2026-04-06',
@@ -590,7 +590,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
-  it.fails('Item 4c: commitFuelImport must post tank, partyLedger/cash, summaryBalances, summaryDaily', async () => {
+  it('Item 4c: commitFuelImport must post tank, partyLedger/cash, summaryBalances, summaryDaily', async () => {
     const fp: FuelPurchase = {
       id: 'imp_fp_1',
       date: '2026-04-06',
@@ -610,7 +610,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
-  it.fails('Item 4d: commitMachineLogsImport must post tank, hire ledger, summaryBalances, summaryDaily', async () => {
+  it('Item 4d: commitMachineLogsImport must post tank, hire ledger, summaryBalances, summaryDaily', async () => {
     const ml: MachineLog = {
       id: 'imp_ml_1',
       date: '2026-04-06',
@@ -631,7 +631,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
-  it.fails('Item 4e: commitProcurementImport must post stockMovements, partyLedger, summaryBalances, summaryDaily', async () => {
+  it('Item 4e: commitProcurementImport must post stockMovements, partyLedger, summaryBalances, summaryDaily', async () => {
     const pr: Procurement = {
       id: 'imp_pr_1',
       date: '2026-04-06',
@@ -653,7 +653,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Bonus: commitCashbookImport never updates summaryDaily
-  it.fails('Bonus (Item 4f): commitCashbookImport must update summaryDaily for project cash entries', async () => {
+  it('Bonus (Item 4f): commitCashbookImport must update summaryDaily for project cash entries', async () => {
     const ce: CashEntry = {
       id: 'imp_ce_1',
       date: '2026-04-06',
@@ -676,7 +676,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 5: A payment dated after toDate still shows as payable
-  it.fails('Item 5: computeWeeklyPayable must account for payments dated after toDate', () => {
+  it('Item 5: computeWeeklyPayable must account for payments dated after toDate', () => {
     const res = computeWeeklyPayable(
       0,
       [
@@ -690,7 +690,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 7: All-project payment runs save no projectId
-  it.fails('Item 7: all-project payment run ledger rows must still be visible when filtered by project', async () => {
+  it('Item 7: all-project payment run ledger rows must infer projectId when party has 1 project', async () => {
     const run: PaymentRun = {
       id: 'pr1',
       weekLabel: '01-04 to 07-04',
@@ -720,13 +720,13 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
       deleted: false,
       clientCreatedAt: '2026-04-08T00:00:00.000Z',
     };
-    await savePaymentRun(owner, settings, run);
+    await savePaymentRun(owner, settings, run, { pty1: 'p1' });
     const pl = mockStore.read('partyLedger', 'pl_pr_pr1_pty1');
-    expect(pl?.projectId).toBeTruthy();
+    expect(pl?.projectId).toBe('p1');
   });
 
   // Item 8: Project purge leaves party and holder balances unchanged
-  it.fails('Item 8: purgeProjectData must recompute affected party and holder summaryBalances', async () => {
+  it('Item 8: purgeProjectData must recompute affected party and holder summaryBalances', async () => {
     await saveCashEntry({
       entry: {
         id: 'ce_purge1',
@@ -750,14 +750,14 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 9: Import IDs include filename so renaming duplicates every row
-  it.fails('Item 9: makeImportDocId must not change when workbook file is renamed', () => {
+  it('Item 9: makeImportDocId must not change when workbook file is renamed', () => {
     const id1 = makeImportDocId('cashbook', 'Amrapara_v1.xlsx', 'Cash', 5, '2026-04-05|10000');
     const id2 = makeImportDocId('cashbook', 'Amrapara_v2.xlsx', 'Cash', 5, '2026-04-05|10000');
     expect(id1).toBe(id2);
   });
 
   // Item 11: Changing measurement date or zeroing amount does not reverse old daily total
-  it.fails('Item 11: editing measurement date or zeroing amount must reverse old summaryDaily', async () => {
+  it('Item 11: editing measurement date or zeroing amount must reverse old summaryDaily', async () => {
     const oldSe: SubcontractEntry = {
       id: 'se_dt1',
       date: '2026-04-05',
@@ -785,7 +785,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 12: Handovers inflate cashSpentPaise in daily totals
-  it.fails('Item 12: handover_out must not inflate summaryDaily cashSpentPaise', async () => {
+  it('Item 12: handover_out must not inflate summaryDaily cashSpentPaise', async () => {
     await saveCashEntry({
       entry: {
         id: 'ce_ho_daily',
@@ -808,7 +808,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 13: Disputed transfers never return stock to sender
-  it.fails('Item 13: disputed material siteTransfer must return stock to sender project', async () => {
+  it('Item 13: disputed material siteTransfer must return stock to sender project', async () => {
     const tr: SiteTransfer = {
       id: 'tr1',
       dateSent: '2026-04-05',
@@ -830,7 +830,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Item 15: Cash or UPI diesel purchase with no holder records no payment
-  it.fails('Item 15: cash/UPI fuel purchase without holder must record payment or reject', async () => {
+  it('Item 15: cash/UPI fuel purchase without holder must record payment or reject', async () => {
     const fp: FuelPurchase = {
       id: 'fp_noholder',
       date: '2026-04-06',
@@ -845,12 +845,12 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
       deleted: false,
       clientCreatedAt: '2026-04-06T00:00:00.000Z',
     };
-    await saveFuelPurchase(owner, settings, fp);
+    await expect(saveFuelPurchase(owner, settings, fp)).rejects.toThrow();
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
   // Item 16: Subcontract opening balance does not move when party changes
-  it.fails('Item 16: changing subcontract partyId must move opening balance to new party', async () => {
+  it('Item 16: changing subcontract partyId must move opening balance to new party', async () => {
     const sc: Subcontract = {
       id: 'sc_move',
       projectId: 'p1',
@@ -876,7 +876,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
   });
 
   // Bonus: restoreSoftDeletedDoc skips partyLedger and procurements side-effects
-  it.fails('Bonus: restoring soft-deleted partyLedger must restore summaryBalances', async () => {
+  it('Bonus: restoring soft-deleted partyLedger must restore summaryBalances', async () => {
     await saveManualPartyLedgerEntry(owner, settings, {
       id: 'pl_m1',
       date: '2026-04-05',
@@ -894,7 +894,7 @@ describe('Phase 0 — Confirmed Phase 1 Bug Repros (must fail until fixed in Pha
     expect(checkInvariants(mockStore)).toEqual([]);
   });
 
-  it.fails('Bonus: restoring soft-deleted procurement must restore stock, party, holder, and daily', async () => {
+  it('Bonus: restoring soft-deleted procurement must restore stock, party, holder, and daily', async () => {
     const proc: Procurement = {
       id: 'proc_r1',
       date: '2026-04-07',

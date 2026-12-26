@@ -312,7 +312,7 @@ export function computeReconcilePlan(
       overheadPaise: 0,
       entryCount: 0,
     };
-    const act = storedDailyMap.get(key) || {};
+    const act: Partial<SummaryDaily> = storedDailyMap.get(key) || {};
     const changedFields = dailyFields.filter((f) => Number(act[f] || 0) !== Number(exp[f] || 0));
     if (changedFields.length > 0 && exp.projectId && exp.date) {
       dailyDiffs.push({
