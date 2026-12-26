@@ -637,15 +637,201 @@ service cloud.firestore {
         holderId == callerData().cashHolderId;
     }
 
-    function munshiInCashScope(data) {
+    function munshiCanReadCash(data) {
       return (('projectId' in data) && munshiOwnsProject(data.projectId)) ||
              munshiOwnsHolder(data.holderId);
     }
 
-    // Munshi can record site expenses, advances, payments, and handovers,
-    // but cannot mint company cash 'topup' entries.
-    function isMunshiAllowedEntryType(entryType) {
-      return entryType in ['expense', 'advance', 'payment', 'handover_out', 'handover_in'];
+    // Write scope for munshi on cashEntries:
+    // MUST own data.holderId — owning projectId alone NEVER lets a munshi spend
+    // from another person's cash holder. If projectId is set, munshi must also
+    // be assigned to that project.
+    function munshiInCashScope(data) {
+      return munshiOwnsHolder(data.holderId) &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              munshiOwnsProject(data.projectId));
+    }
+
+    // Munshi can directly record site expenses, advances, payments, and handover_out,
+    // but cannot mint company cash 'topup' entries. Paired handover_in is validated
+    // separately via isValidMunshiHandoverInCreate / isValidMunshiHandoverInUpdate.
+    function isMunshiDirectEntryType(entryType) {
+      return entryType in ['expense', 'advance', 'payment', 'handover_out'];
+    }
+
+    // Verifies a handover_in cashEntry is atomically paired with a valid, active
+    // handover_out cashEntry referenced by linkedRef.
+    function handoverOutMatches(outData, inData) {
+      return outData.entryType == 'handover_out' &&
+             outData.deleted == false &&
+             outData.counterpartHolderId == inData.holderId &&
+             outData.holderId == inData.counterpartHolderId &&
+             outData.amountPaise == inData.amountPaise &&
+             outData.date == inData.date;
+    }
+
+    function isValidHandoverInAfter(data) {
+      return ('linkedRef' in data) &&
+             isBoundedString(data.linkedRef, 1, 128) &&
+             ('counterpartHolderId' in data) &&
+             isBoundedString(data.counterpartHolderId, 1, 128) &&
+             existsAfter(/databases/$(database)/documents/cashEntries/$(data.linkedRef)) &&
+             handoverOutMatches(
+               getAfter(/databases/$(database)/documents/cashEntries/$(data.linkedRef)).data,
+               data
+             );
+    }
+
+    // Munshi creating handover_in MUST pair it with a handover_out from their own
+    // cashHolderId in the same batch (and within an assigned project if set).
+    function isValidMunshiHandoverInCreate(data) {
+      return isValidHandoverInAfter(data) &&
+             munshiOwnsHolder(data.counterpartHolderId) &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              munshiOwnsProject(data.projectId));
+    }
+
+    // Munshi updating handover_in is ONLY permitted when editing/soft-deleting
+    // the paired handover_out from their own cashHolderId in the same batch.
+    function isValidMunshiHandoverInUpdate() {
+      return resource.data.entryType == 'handover_in' &&
+             request.resource.data.entryType == 'handover_in' &&
+             ('linkedRef' in resource.data) &&
+             isBoundedString(resource.data.linkedRef, 1, 128) &&
+             ('counterpartHolderId' in resource.data) &&
+             munshiOwnsHolder(resource.data.counterpartHolderId) &&
+             areImmutableFieldsUnchanged(['linkedRef', 'counterpartHolderId', 'holderId']) &&
+             existsAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)) &&
+             (
+               (request.resource.data.deleted == false &&
+                handoverOutMatches(
+                  getAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)).data,
+                  request.resource.data
+                )) ||
+               (request.resource.data.deleted == true &&
+                (getAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)).data.deleted == true ||
+                 getAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)).data.entryType != 'handover_out' ||
+                 !('counterpartHolderId' in getAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)).data) ||
+                 getAfter(/databases/$(database)/documents/cashEntries/$(resource.data.linkedRef)).data.counterpartHolderId != resource.data.holderId))
+             );
+    }
+
+    // Verifies partyLedger rows created/updated by store or munshi are tied to a
+    // real, non-deleted source document after the batch commits.
+    // OPERATIONAL NOTE: Firestore limits get()/exists()/getAfter()/existsAfter()
+    // to 20 unique paths per writeBatch. Bulk writers (e.g., saveAttendanceBatch)
+    // must chunk batches to <= 15 records (2 auth/settings reads + source reads).
+    function ledgerSourceMatchesCashEntry(src, data) {
+      return src.deleted == false &&
+             ('partyId' in src) &&
+             src.partyId == data.partyId &&
+             src.amountPaise == data.amountPaise &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              (('projectId' in src) && src.projectId == data.projectId));
+    }
+
+    function ledgerSourceMatchesAttendance(src, data) {
+      return src.deleted == false &&
+             src.personId == data.partyId &&
+             (src.wageEarnedPaise + src.khorakiPaise) == data.amountPaise &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              src.projectId == data.projectId);
+    }
+
+    function ledgerSourceMatchesSubcontract(src, data) {
+      return src.deleted == false &&
+             src.partyId == data.partyId &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              src.projectId == data.projectId);
+    }
+
+    function ledgerSourceMatchesFuelPurchase(src, data) {
+      return src.deleted == false &&
+             src.pumpPartyId == data.partyId &&
+             src.amountPaise == data.amountPaise &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              src.projectId == data.projectId);
+    }
+
+    function ledgerSourceMatchesMachineHire(src, data) {
+      return src.deleted == false &&
+             ('ownerPartyId' in src) &&
+             src.ownerPartyId == data.partyId &&
+             ('hireAmountPaise' in src) &&
+             src.hireAmountPaise != null &&
+             src.hireAmountPaise == data.amountPaise &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              src.projectId == data.projectId);
+    }
+
+    function ledgerSourceMatchesProcurement(src, data) {
+      return src.deleted == false &&
+             src.partyId == data.partyId &&
+             (!('projectId' in data) ||
+              data.projectId == null ||
+              data.projectId == '' ||
+              src.projectId == data.projectId) &&
+             ((data.direction == 'earned_or_billed' && data.amountPaise == src.amountPaise) ||
+              (data.direction == 'paid_or_adv' &&
+               ('paidAmountPaise' in src) &&
+               src.paidAmountPaise != null &&
+               src.paidAmountPaise > 0 &&
+               data.amountPaise == src.paidAmountPaise));
+    }
+
+    function ledgerTiedToSourceAfter(data) {
+      return isBoundedString(data.sourceId, 1, 128) && (
+        (data.sourceType == 'cash_entry' &&
+         existsAfter(/databases/$(database)/documents/cashEntries/$(data.sourceId)) &&
+         ledgerSourceMatchesCashEntry(
+           getAfter(/databases/$(database)/documents/cashEntries/$(data.sourceId)).data,
+           data
+         )) ||
+        (data.sourceType == 'attendance' &&
+         existsAfter(/databases/$(database)/documents/attendance/$(data.sourceId)) &&
+         ledgerSourceMatchesAttendance(
+           getAfter(/databases/$(database)/documents/attendance/$(data.sourceId)).data,
+           data
+         )) ||
+        (data.sourceType == 'subcontract' &&
+         existsAfter(/databases/$(database)/documents/subcontracts/$(data.sourceId)) &&
+         ledgerSourceMatchesSubcontract(
+           getAfter(/databases/$(database)/documents/subcontracts/$(data.sourceId)).data,
+           data
+         )) ||
+        (data.sourceType == 'fuel_purchase' &&
+         existsAfter(/databases/$(database)/documents/fuelPurchases/$(data.sourceId)) &&
+         ledgerSourceMatchesFuelPurchase(
+           getAfter(/databases/$(database)/documents/fuelPurchases/$(data.sourceId)).data,
+           data
+         )) ||
+        (data.sourceType == 'machine_hire' &&
+         existsAfter(/databases/$(database)/documents/machineLogs/$(data.sourceId)) &&
+         ledgerSourceMatchesMachineHire(
+           getAfter(/databases/$(database)/documents/machineLogs/$(data.sourceId)).data,
+           data
+         )) ||
+        (data.sourceType == 'procurement' &&
+         existsAfter(/databases/$(database)/documents/procurements/$(data.sourceId)) &&
+         ledgerSourceMatchesProcurement(
+           getAfter(/databases/$(database)/documents/procurements/$(data.sourceId)).data,
+           data
+         ))
+      );
     }
 
     // ===============================================================
@@ -998,12 +1184,50 @@ service cloud.firestore {
 
     function isValidSummaryDoc(data, docId) {
       return data.keys().size() <= 40 &&
-             (!('id' in data) || (isBoundedString(data.id, 1, 200) && data.id == docId)) &&
+             hasRequiredFields(['id']) &&
+             isBoundedString(data.id, 1, 200) &&
+             data.id == docId &&
+             (!('entityType' in data) || data.entityType in ['holder', 'party', 'tank']) &&
+             isOptionalNullableString(data, 'entityId', 128) &&
+             (!('fy' in data) || isValidFy(data.fy)) &&
              (!('date' in data) || data.date == null || isValidDateYmd(data.date)) &&
              isOptionalNullableString(data, 'projectId', 128) &&
              isOptionalNullableString(data, 'holderId', 128) &&
              isOptionalNullableString(data, 'partyId', 128) &&
              (!('updatedAt' in data) || isTimestampOrIso(data.updatedAt));
+    }
+
+    function summaryImmutableKeysUnchanged() {
+      return areImmutableFieldsUnchanged(['id', 'entityType', 'entityId', 'projectId', 'holderId', 'date', 'fy']);
+    }
+
+    function isTypedSummaryBalanceId(data, docId) {
+      return ('entityType' in data) &&
+             ('entityId' in data) &&
+             isBoundedString(data.entityId, 1, 128) &&
+             docId == data.entityType + '_' + data.entityId;
+    }
+
+    function isValidSummaryDailyDocId(data, docId) {
+      return ('projectId' in data) &&
+             isBoundedString(data.projectId, 1, 128) &&
+             ('date' in data) &&
+             isValidDateYmd(data.date) &&
+             docId == data.projectId + '_' + data.date;
+    }
+
+    function isMunshiAllowedSummaryBalance(data, docId) {
+      return (isTypedSummaryBalanceId(data, docId) &&
+              ((data.entityType == 'holder' && munshiOwnsHolder(data.entityId)) ||
+               (data.entityType == 'tank' && munshiOwnsProject(data.entityId)) ||
+               (data.entityType == 'party'))) ||
+             // Legacy holder-only shape (no entityType/entityId) restricted strictly to own holder
+             (!('entityType' in data) &&
+              !('entityId' in data) &&
+              ('holderId' in data) &&
+              isBoundedString(data.holderId, 1, 128) &&
+              docId == data.holderId &&
+              munshiOwnsHolder(data.holderId));
     }
 
     // ---------------------------------------------------------------
@@ -1869,14 +2093,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4. cashEntries/{entryId} — Period lock, MISC_DEMAND visibility & munshi scoping
+    // 4. cashEntries/{entryId} — Period lock, MISC_DEMAND visibility, holder scoping & handover pairing
     match /cashEntries/{entryId} {
       allow read: if isActiveOwner() ||
         (isActiveAccountant() &&
          (resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
         (isActiveMunshi() &&
          resource.data.costBucket != 'misc_demand' &&
-         munshiInCashScope(resource.data));
+         munshiCanReadCash(resource.data));
 
       allow create: if isValidCashEntry(request.resource.data, entryId) &&
         request.resource.data.createdBy == request.auth.uid &&
@@ -1884,12 +2108,16 @@ service cloud.firestore {
           isActiveOwner() ||
           (isActiveAccountant() &&
            !isPeriodLocked(request.resource.data.date) &&
-           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
+           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand()) &&
+           (request.resource.data.entryType != 'handover_in' ||
+            isValidHandoverInAfter(request.resource.data))) ||
           (isActiveMunshi() &&
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.costBucket != 'misc_demand' &&
-           munshiInCashScope(request.resource.data) &&
-           isMunshiAllowedEntryType(request.resource.data.entryType)) ||
+           ((isMunshiDirectEntryType(request.resource.data.entryType) &&
+             munshiInCashScope(request.resource.data)) ||
+            (request.resource.data.entryType == 'handover_in' &&
+             isValidMunshiHandoverInCreate(request.resource.data)))) ||
           (isActiveStore() &&
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.entryType == 'expense' &&
@@ -1904,21 +2132,26 @@ service cloud.firestore {
            !isPeriodLocked(resource.data.date) &&
            !isPeriodLocked(request.resource.data.date) &&
            (resource.data.costBucket != 'misc_demand' || canAccessMiscDemand()) &&
-           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand())) ||
+           (request.resource.data.costBucket != 'misc_demand' || canAccessMiscDemand()) &&
+           (request.resource.data.entryType != 'handover_in' ||
+            request.resource.data.deleted == true ||
+            isValidHandoverInAfter(request.resource.data))) ||
           (isActiveMunshi() &&
            !isPeriodLocked(resource.data.date) &&
            !isPeriodLocked(request.resource.data.date) &&
            resource.data.costBucket != 'misc_demand' &&
            request.resource.data.costBucket != 'misc_demand' &&
-           munshiInCashScope(resource.data) &&
-           munshiInCashScope(request.resource.data) &&
-           isMunshiAllowedEntryType(request.resource.data.entryType))
+           ((resource.data.entryType != 'handover_in' &&
+             isMunshiDirectEntryType(request.resource.data.entryType) &&
+             munshiInCashScope(resource.data) &&
+             munshiInCashScope(request.resource.data)) ||
+            isValidMunshiHandoverInUpdate()))
         );
 
       allow delete: if isActiveOwner();
     }
 
-    // 5. partyLedger/{ledgerId} — Period lock & munshi project scoping
+    // 5. partyLedger/{ledgerId} — Period lock, munshi project scoping & source-doc pairing
     match /partyLedger/{ledgerId} {
       allow read: if isActiveOwner() ||
         isActiveAccountant() ||
@@ -1933,14 +2166,16 @@ service cloud.firestore {
           (isActiveAccountant() && !isPeriodLocked(request.resource.data.date)) ||
           (isActiveStore() &&
            !isPeriodLocked(request.resource.data.date) &&
-           request.resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement']) ||
+           request.resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement'] &&
+           ledgerTiedToSourceAfter(request.resource.data)) ||
           (isActiveMunshi() &&
            !isPeriodLocked(request.resource.data.date) &&
            request.resource.data.sourceType in [
              'cash_entry', 'attendance', 'subcontract', 'fuel_purchase', 'machine_hire', 'procurement'
            ] &&
            ('projectId' in request.resource.data) &&
-           munshiOwnsProject(request.resource.data.projectId))
+           munshiOwnsProject(request.resource.data.projectId) &&
+           ledgerTiedToSourceAfter(request.resource.data))
         );
 
       allow update: if isValidPartyLedger(request.resource.data, ledgerId) &&
@@ -1952,7 +2187,9 @@ service cloud.firestore {
           (isActiveStore() &&
            !isPeriodLocked(resource.data.date) &&
            !isPeriodLocked(request.resource.data.date) &&
-           resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement']) ||
+           resource.data.sourceType in ['fuel_purchase', 'machine_hire', 'procurement'] &&
+           (request.resource.data.deleted == true ||
+            ledgerTiedToSourceAfter(request.resource.data))) ||
           (isActiveMunshi() &&
            !isPeriodLocked(resource.data.date) &&
            !isPeriodLocked(request.resource.data.date) &&
@@ -1962,7 +2199,9 @@ service cloud.firestore {
            ('projectId' in resource.data) &&
            munshiOwnsProject(resource.data.projectId) &&
            ('projectId' in request.resource.data) &&
-           munshiOwnsProject(request.resource.data.projectId))
+           munshiOwnsProject(request.resource.data.projectId) &&
+           (request.resource.data.deleted == true ||
+            ledgerTiedToSourceAfter(request.resource.data)))
         );
 
       allow delete: if isActiveOwner();
@@ -1990,6 +2229,10 @@ service cloud.firestore {
     }
 
     // 7. auditLogs/{logId} — Strictly append-only
+    // LIMITATION: Firestore Security Rules cannot force a client to write a
+    // non-deterministic sibling auditLogs/{randomId} document inside a writeBatch.
+    // Server-side Cloud Functions (e.g., onDocumentWritten triggers) are required
+    // to guarantee unskippable audit logs.
     match /auditLogs/{logId} {
       allow read: if isActiveOwner() || isActiveAccountant();
 
@@ -2015,17 +2258,84 @@ service cloud.firestore {
     }
 
     // 9. Denormalized summary collections (supports writeBatch + increment())
+    // LIMITATION: Firestore Security Rules cannot sum across collections to
+    // mathematically verify denormalized aggregates. Exact server-side aggregation
+    // requires Cloud Functions (e.g., onDocumentWritten triggers). These rules
+    // minimize arbitrary writes via docId/key consistency, immutable keys, and
+    // role/project/holder scoping.
+    // NOTE: Do NOT store misc_demand totals inside shared summaryDaily docs.
     match /summaryDaily/{docId} {
       allow read: if isActiveUser();
-      allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
-        isValidSummaryDoc(request.resource.data, docId);
+
+      allow create: if isValidSummaryDoc(request.resource.data, docId) && (
+        isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() &&
+         isValidSummaryDailyDocId(request.resource.data, docId) &&
+         munshiOwnsProject(request.resource.data.projectId)) ||
+        ((isActiveStore() || isActivePlant()) &&
+         isValidSummaryDailyDocId(request.resource.data, docId))
+      );
+
+      allow update: if isValidSummaryDoc(request.resource.data, docId) &&
+        summaryImmutableKeysUnchanged() && (
+          isActiveOwner() ||
+          isActiveAccountant() ||
+          (isActiveMunshi() &&
+           ('projectId' in resource.data) &&
+           munshiOwnsProject(resource.data.projectId) &&
+           isValidSummaryDailyDocId(request.resource.data, docId) &&
+           munshiOwnsProject(request.resource.data.projectId)) ||
+          ((isActiveStore() || isActivePlant()) &&
+           isValidSummaryDailyDocId(request.resource.data, docId))
+        );
+
       allow delete: if isActiveOwner();
     }
 
+    // LIMITATION: Firestore Security Rules cannot sum across collections to
+    // mathematically verify balances. Exact server-side aggregation requires
+    // Cloud Functions (e.g., onDocumentWritten triggers).
+    // NOTE on party_* and handover holder_* scoping:
+    //   - summaryBalances/party_{id} does not carry projectId, so munshi is
+    //     allowed to update party_* inside legitimate site expense/attendance/
+    //     subcontract batches while blocked from other holders' holder_* and
+    //     unassigned projects' tank_*.
+    //   - munshi handover_out to ANOTHER holder B updates summaryBalances/holder_{B}
+    //     in postingEngine.ts; client-side munshi writes to other holders' holder_*
+    //     are intentionally DENIED here (reconcile via owner/accountant or move
+    //     aggregation to Cloud Functions).
+    //   - plant is strictly denied holder_* (only tank_* and party_*).
+    //   - store may update tank_*, party_*, and holder_* (for spot cash/UPI fuel
+    //     and procurement deductions from paidFromHolderId).
     match /summaryBalances/{docId} {
       allow read: if isActiveUser();
-      allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
-        isValidSummaryDoc(request.resource.data, docId);
+
+      allow create: if isValidSummaryDoc(request.resource.data, docId) && (
+        isActiveOwner() ||
+        isActiveAccountant() ||
+        (isActiveMunshi() && isMunshiAllowedSummaryBalance(request.resource.data, docId)) ||
+        (isActivePlant() &&
+         isTypedSummaryBalanceId(request.resource.data, docId) &&
+         request.resource.data.entityType in ['tank', 'party']) ||
+        (isActiveStore() &&
+         isTypedSummaryBalanceId(request.resource.data, docId) &&
+         request.resource.data.entityType in ['tank', 'party', 'holder'])
+      );
+
+      allow update: if isValidSummaryDoc(request.resource.data, docId) &&
+        summaryImmutableKeysUnchanged() && (
+          isActiveOwner() ||
+          isActiveAccountant() ||
+          (isActiveMunshi() && isMunshiAllowedSummaryBalance(request.resource.data, docId)) ||
+          (isActivePlant() &&
+           isTypedSummaryBalanceId(request.resource.data, docId) &&
+           request.resource.data.entityType in ['tank', 'party']) ||
+          (isActiveStore() &&
+           isTypedSummaryBalanceId(request.resource.data, docId) &&
+           request.resource.data.entityType in ['tank', 'party', 'holder'])
+        );
+
       allow delete: if isActiveOwner();
     }
 

@@ -3853,4 +3853,538 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
       await assertSucceeds(deleteDoc(doc(ownerDb, 'extraClaims', 'ec-1')));
     });
   });
+
+  describe('Phase 2 — Security hardening attack tests', () => {
+    it('1. scopes summaryBalances & summaryDaily writes and locks immutable keys', async () => {
+      await seedBaseState();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+      const plantDb = testEnv.authenticatedContext(PLANT_UID).firestore();
+      const storeDb = testEnv.authenticatedContext(STORE_UID).firestore();
+
+      // Munshi denied writing another holder's summaryBalances doc (typed & legacy)
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'summaryBalances', 'holder_holder-other'),
+          {
+            id: 'holder_holder-other',
+            entityType: 'holder',
+            entityId: 'holder-other',
+            balancePaise: increment(500000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'summaryBalances', 'holder-other'),
+          {
+            id: 'holder-other',
+            holderId: 'holder-other',
+            balancePaise: increment(500000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+
+      // Munshi denied writing unassigned project's tank_* summaryBalances & summaryDaily
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'summaryBalances', 'tank_proj-other'),
+          {
+            id: 'tank_proj-other',
+            entityType: 'tank',
+            entityId: 'proj-other',
+            balancePaise: increment(100000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'summaryDaily', 'proj-other_2025-05-10'),
+          {
+            id: 'proj-other_2025-05-10',
+            projectId: 'proj-other',
+            date: '2025-05-10',
+            fy: '2025-26',
+            cashSpentPaise: increment(10000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+
+      // Munshi denied spoofing summaryDaily docId with assigned projectId
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'summaryDaily', 'proj-other_2025-05-10'),
+          {
+            id: 'proj-other_2025-05-10',
+            projectId: 'proj-assigned',
+            date: '2025-05-10',
+            fy: '2025-26',
+            cashSpentPaise: increment(10000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+
+      // Plant denied writing holder_* summaryBalances
+      await assertFails(
+        setDoc(
+          doc(plantDb, 'summaryBalances', 'holder_holder-site-1'),
+          {
+            id: 'holder_holder-site-1',
+            entityType: 'holder',
+            entityId: 'holder-site-1',
+            balancePaise: increment(-100000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+
+      // Missing id / mismatched id rejected by tightened isValidSummaryDoc
+      await assertFails(
+        setDoc(doc(munshiDb, 'summaryBalances', 'holder_holder-site-1'), {
+          entityType: 'holder',
+          entityId: 'holder-site-1',
+          balancePaise: increment(100),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(doc(munshiDb, 'summaryBalances', 'holder_holder-site-1'), {
+          id: 'wrong-id',
+          entityType: 'holder',
+          entityId: 'holder-site-1',
+          balancePaise: increment(100),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Legitimate writes succeed: munshi own holder, assigned tank, party; plant tank; store holder
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'summaryBalances', 'holder_holder-site-1'),
+          {
+            id: 'holder_holder-site-1',
+            entityType: 'holder',
+            entityId: 'holder-site-1',
+            balancePaise: increment(-50000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'summaryBalances', 'tank_proj-assigned'),
+          {
+            id: 'tank_proj-assigned',
+            entityType: 'tank',
+            entityId: 'proj-assigned',
+            balancePaise: increment(-20000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'summaryDaily', 'proj-assigned_2025-05-10'),
+          {
+            id: 'proj-assigned_2025-05-10',
+            projectId: 'proj-assigned',
+            date: '2025-05-10',
+            fy: '2025-26',
+            cashSpentPaise: increment(50000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(plantDb, 'summaryBalances', 'tank_proj-assigned'),
+          {
+            id: 'tank_proj-assigned',
+            entityType: 'tank',
+            entityId: 'proj-assigned',
+            balancePaise: increment(-10000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(storeDb, 'summaryBalances', 'holder_holder-site-1'),
+          {
+            id: 'holder_holder-site-1',
+            entityType: 'holder',
+            entityId: 'holder-site-1',
+            balancePaise: increment(-25000),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+
+      // Immutable key mutation denied on update
+      await assertFails(
+        updateDoc(doc(munshiDb, 'summaryDaily', 'proj-assigned_2025-05-10'), {
+          fy: '2026-27',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(munshiDb, 'summaryBalances', 'holder_holder-site-1'), {
+          entityId: 'holder-other',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    });
+
+    it('2. denies munshi posting cashEntries against another person holder even inside assigned project', async () => {
+      await seedBaseState();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+
+      // Attack: assigned projectId but someone else's holderId
+      for (const entryType of ['expense', 'advance', 'payment', 'handover_out'] as const) {
+        await assertFails(
+          setDoc(
+            doc(munshiDb, 'cashEntries', `ce-hijack-${entryType}`),
+            makeCashEntry(`ce-hijack-${entryType}`, MUNSHI_UID, {
+              projectId: 'proj-assigned',
+              holderId: 'holder-other',
+              entryType,
+              counterpartHolderId: entryType === 'handover_out' ? 'holder-site-1' : null,
+            }),
+          ),
+        );
+      }
+
+      // Attack: own holderId but unassigned projectId
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-wrong-proj'),
+          makeCashEntry('ce-wrong-proj', MUNSHI_UID, {
+            projectId: 'proj-other',
+            holderId: 'holder-site-1',
+          }),
+        ),
+      );
+
+      // Positive: own holderId with assigned projectId (and with null projectId)
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-own-holder-ok'),
+          makeCashEntry('ce-own-holder-ok', MUNSHI_UID, {
+            projectId: 'proj-assigned',
+            holderId: 'holder-site-1',
+          }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-own-holder-noproj'),
+          makeCashEntry('ce-own-holder-noproj', MUNSHI_UID, {
+            projectId: null,
+            holderId: 'holder-site-1',
+          }),
+        ),
+      );
+    });
+
+    it('3. denies standalone or mismatched handover_in and allows atomic paired handover batch', async () => {
+      await seedBaseState();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+      const accountantDb = testEnv.authenticatedContext(ACCOUNTANT_UID).firestore();
+
+      // Attack: munshi standalone handover_in with no matching handover_out
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-forged-in-alone'),
+          makeCashEntry('ce-forged-in-alone', MUNSHI_UID, {
+            entryType: 'handover_in',
+            holderId: 'holder-site-1',
+            counterpartHolderId: 'holder-other',
+            linkedRef: 'ce-nonexistent',
+            category: 'transfer',
+            costBucket: 'transfer',
+          }),
+        ),
+      );
+
+      // Attack: accountant standalone handover_in with no matching handover_out
+      await assertFails(
+        setDoc(
+          doc(accountantDb, 'cashEntries', 'ce-acct-forged-in'),
+          makeCashEntry('ce-acct-forged-in', ACCOUNTANT_UID, {
+            entryType: 'handover_in',
+            holderId: 'holder-site-1',
+            counterpartHolderId: 'holder-other',
+            linkedRef: 'ce-nonexistent',
+            category: 'transfer',
+            costBucket: 'transfer',
+          }),
+        ),
+      );
+
+      // Attack: mismatched amountPaise in atomic batch
+      const badAmountBatch = writeBatch(munshiDb);
+      badAmountBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-bad-amt'),
+        makeCashEntry('ce-ho-bad-amt', MUNSHI_UID, {
+          entryType: 'handover_out',
+          holderId: 'holder-site-1',
+          counterpartHolderId: 'holder-other',
+          amountPaise: 500000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      badAmountBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-bad-amt_in_holder-other'),
+        makeCashEntry('ce-ho-bad-amt_in_holder-other', MUNSHI_UID, {
+          entryType: 'handover_in',
+          holderId: 'holder-other',
+          counterpartHolderId: 'holder-site-1',
+          linkedRef: 'ce-ho-bad-amt',
+          amountPaise: 900000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      await assertFails(badAmountBatch.commit());
+
+      // Attack: wrong sender (counterpartHolderId mismatch)
+      const badSenderBatch = writeBatch(munshiDb);
+      badSenderBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-bad-sender'),
+        makeCashEntry('ce-ho-bad-sender', MUNSHI_UID, {
+          entryType: 'handover_out',
+          holderId: 'holder-site-1',
+          counterpartHolderId: 'holder-other',
+          amountPaise: 500000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      badSenderBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-bad-sender_in_holder-other'),
+        makeCashEntry('ce-ho-bad-sender_in_holder-other', MUNSHI_UID, {
+          entryType: 'handover_in',
+          holderId: 'holder-other',
+          counterpartHolderId: 'holder-ho',
+          linkedRef: 'ce-ho-bad-sender',
+          amountPaise: 500000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      await assertFails(badSenderBatch.commit());
+
+      // Positive: atomic handover_out + matching handover_in from munshi's own holder succeeds
+      const okBatch = writeBatch(munshiDb);
+      okBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-ok'),
+        makeCashEntry('ce-ho-ok', MUNSHI_UID, {
+          entryType: 'handover_out',
+          holderId: 'holder-site-1',
+          counterpartHolderId: 'holder-other',
+          amountPaise: 500000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      okBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-ho-ok_in_holder-other'),
+        makeCashEntry('ce-ho-ok_in_holder-other', MUNSHI_UID, {
+          entryType: 'handover_in',
+          holderId: 'holder-other',
+          counterpartHolderId: 'holder-site-1',
+          linkedRef: 'ce-ho-ok',
+          amountPaise: 500000,
+          category: 'transfer',
+          costBucket: 'transfer',
+        }),
+      );
+      await assertSucceeds(okBatch.commit());
+
+      // Attack: munshi cannot directly mutate handover_in amount without updating handover_out
+      await assertFails(
+        updateDoc(doc(munshiDb, 'cashEntries', 'ce-ho-ok_in_holder-other'), {
+          amountPaise: 999999,
+          updatedAt: '2025-05-11T10:00:00.000Z',
+        }),
+      );
+
+      // Positive: munshi editing their own handover_out updates paired handover_in atomically
+      const editBatch = writeBatch(munshiDb);
+      editBatch.update(doc(munshiDb, 'cashEntries', 'ce-ho-ok'), {
+        amountPaise: 600000,
+        updatedAt: '2025-05-11T10:00:00.000Z',
+      });
+      editBatch.update(doc(munshiDb, 'cashEntries', 'ce-ho-ok_in_holder-other'), {
+        amountPaise: 600000,
+        updatedAt: '2025-05-11T10:00:00.000Z',
+      });
+      await assertSucceeds(editBatch.commit());
+    });
+
+    it('4. denies store & munshi creating partyLedger rows not tied to a real source doc via getAfter', async () => {
+      await seedBaseState();
+      const storeDb = testEnv.authenticatedContext(STORE_UID).firestore();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+
+      // Attack: store standalone fuel_purchase ledger row with nonexistent sourceId
+      await assertFails(
+        setDoc(
+          doc(storeDb, 'partyLedger', 'pl-store-ghost-fp'),
+          makePartyLedger('pl-store-ghost-fp', STORE_UID, {
+            sourceType: 'fuel_purchase',
+            sourceId: 'fp-does-not-exist',
+            partyId: 'party-pump-1',
+            amountPaise: 4925000,
+            direction: 'earned_or_billed',
+          }),
+        ),
+      );
+
+      // Attack: store fuel_purchase batch with mismatched amountPaise / partyId
+      const badFpBatch = writeBatch(storeDb);
+      badFpBatch.set(
+        doc(storeDb, 'fuelPurchases', 'fp-mismatch'),
+        makeFuelPurchase('fp-mismatch', STORE_UID, {
+          pumpPartyId: 'party-pump-1',
+          amountPaise: 4925000,
+        }),
+      );
+      badFpBatch.set(
+        doc(storeDb, 'partyLedger', 'pl_fp_fp-mismatch'),
+        makePartyLedger('pl_fp_fp-mismatch', STORE_UID, {
+          sourceType: 'fuel_purchase',
+          sourceId: 'fp-mismatch',
+          partyId: 'party-pump-1',
+          amountPaise: 9999999,
+          direction: 'earned_or_billed',
+        }),
+      );
+      await assertFails(badFpBatch.commit());
+
+      // Attack: munshi standalone cash_entry ledger row with nonexistent sourceId
+      await assertFails(
+        setDoc(
+          doc(munshiDb, 'partyLedger', 'pl-munshi-ghost-ce'),
+          makePartyLedger('pl-munshi-ghost-ce', MUNSHI_UID, {
+            sourceType: 'cash_entry',
+            sourceId: 'ce-does-not-exist',
+            projectId: 'proj-assigned',
+          }),
+        ),
+      );
+
+      // Attack: munshi procurement batch with wrong paid_or_adv amount
+      const badProcBatch = writeBatch(munshiDb);
+      badProcBatch.set(
+        doc(munshiDb, 'procurements', 'proc-mismatch'),
+        makeProcurement('proc-mismatch', MUNSHI_UID, {
+          partyId: 'party-crusher-1',
+          amountPaise: 1872980,
+          paidAmountPaise: 50000,
+        }),
+      );
+      badProcBatch.set(
+        doc(munshiDb, 'partyLedger', 'pl_proc_paid_proc-mismatch'),
+        makePartyLedger('pl_proc_paid_proc-mismatch', MUNSHI_UID, {
+          sourceType: 'procurement',
+          sourceId: 'proc-mismatch',
+          partyId: 'party-crusher-1',
+          projectId: 'proj-assigned',
+          direction: 'paid_or_adv',
+          amountPaise: 1872980,
+        }),
+      );
+      await assertFails(badProcBatch.commit());
+
+      // Positive: store fuel_purchase + matching partyLedger in one atomic batch
+      const okFpBatch = writeBatch(storeDb);
+      okFpBatch.set(
+        doc(storeDb, 'fuelPurchases', 'fp-real-1'),
+        makeFuelPurchase('fp-real-1', STORE_UID, {
+          pumpPartyId: 'party-pump-1',
+          amountPaise: 4925000,
+        }),
+      );
+      okFpBatch.set(
+        doc(storeDb, 'partyLedger', 'pl_fp_fp-real-1'),
+        makePartyLedger('pl_fp_fp-real-1', STORE_UID, {
+          sourceType: 'fuel_purchase',
+          sourceId: 'fp-real-1',
+          partyId: 'party-pump-1',
+          projectId: 'proj-assigned',
+          amountPaise: 4925000,
+          direction: 'earned_or_billed',
+        }),
+      );
+      await assertSucceeds(okFpBatch.commit());
+
+      // Attack: store cannot tamper amountPaise on real ledger row via standalone update
+      await assertFails(
+        updateDoc(doc(storeDb, 'partyLedger', 'pl_fp_fp-real-1'), {
+          amountPaise: 9999999,
+          updatedAt: '2025-05-11T10:00:00.000Z',
+        }),
+      );
+
+      // Positive: munshi cash_entry + matching partyLedger in one atomic batch
+      const okCeBatch = writeBatch(munshiDb);
+      okCeBatch.set(
+        doc(munshiDb, 'cashEntries', 'ce-real-1'),
+        makeCashEntry('ce-real-1', MUNSHI_UID, {
+          holderId: 'holder-site-1',
+          projectId: 'proj-assigned',
+          partyId: 'party-1',
+          amountPaise: 150000,
+        }),
+      );
+      okCeBatch.set(
+        doc(munshiDb, 'partyLedger', 'pl_ce-real-1'),
+        makePartyLedger('pl_ce-real-1', MUNSHI_UID, {
+          sourceType: 'cash_entry',
+          sourceId: 'ce-real-1',
+          partyId: 'party-1',
+          projectId: 'proj-assigned',
+          amountPaise: 150000,
+          direction: 'paid_or_adv',
+        }),
+      );
+      await assertSucceeds(okCeBatch.commit());
+    });
+
+    it('5. documents auditLogs limitation: rules cannot reject writes that omit a random-ID auditLogs doc', async () => {
+      await seedBaseState();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+
+      // KNOWN LIMITATION (requires Cloud Functions onDocumentWritten triggers to enforce):
+      // A client write to cashEntries without a sibling auditLogs/{randomId} doc succeeds
+      // under Security Rules alone because rules cannot require creation of a doc at an
+      // unpredictable random ID.
+      await assertSucceeds(
+        setDoc(
+          doc(munshiDb, 'cashEntries', 'ce-no-audit-limitation'),
+          makeCashEntry('ce-no-audit-limitation', MUNSHI_UID, {
+            holderId: 'holder-site-1',
+            projectId: 'proj-assigned',
+          }),
+        ),
+      );
+    });
+  });
 });
