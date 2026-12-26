@@ -1,8 +1,22 @@
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import type { AliasCategory, AliasEntry } from './schema';
 import { formatDDMMYYYY, todayISO } from './dates';
+
+/**
+ * Lazy-load SheetJS & jsPDF only when the user actually exports/imports.
+ * Kept out of the initial PWA precache; Workbox caches them CacheFirst after first use
+ * so offline export keeps working!
+ */
+async function loadXlsx() {
+  return await import('xlsx');
+}
+
+async function loadPdf() {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  return { jsPDF, autoTable };
+}
 
 export interface ExcelSheetData {
   name: string;
@@ -12,7 +26,8 @@ export interface ExcelSheetData {
 /**
  * Exports one or more sheets to a downloadable .xlsx file (100% browser-side, zero Firebase cost).
  */
-export function exportToExcel(filename: string, sheets: ExcelSheetData[]): void {
+export async function exportToExcel(filename: string, sheets: ExcelSheetData[]): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   for (const sheet of sheets) {
     const safeName = sheet.name.replace(/[\\/?*[\]]/g, '_').slice(0, 31) || 'Sheet';
@@ -27,7 +42,7 @@ export function exportToExcel(filename: string, sheets: ExcelSheetData[]): void 
  * Exports a tabular report to a printable PDF (100% browser-side).
  * Use "Rs. " (formatINRPdf) inside rows so built-in fonts always render cleanly.
  */
-export function exportToPDF(opts: {
+export async function exportToPDF(opts: {
   title: string;
   subtitle?: string;
   columns: string[];
@@ -35,7 +50,8 @@ export function exportToPDF(opts: {
   footerRow?: (string | number)[];
   filename: string;
   orientation?: 'portrait' | 'landscape';
-}): void {
+}): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdf();
   const doc = new jsPDF({
     orientation: opts.orientation ?? (opts.columns.length > 6 ? 'landscape' : 'portrait'),
     unit: 'pt',
@@ -111,6 +127,7 @@ export interface ParsedWorkbook {
  * Parses an uploaded .xlsx, .xls, or .csv file into raw cell grids, preserving Excel row indices.
  */
 export async function parseWorkbookFile(file: File): Promise<ParsedWorkbook> {
+  const XLSX = await loadXlsx();
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array', cellDates: false, raw: true });
   const sheets: ParsedWorkbookSheet[] = wb.SheetNames.map((name) => {

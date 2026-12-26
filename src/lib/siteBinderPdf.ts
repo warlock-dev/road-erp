@@ -2,8 +2,6 @@
  * On-demand Printable Site Audit Binder PDF (#18 generalized for ANY date range).
  * 100% browser-side using jsPDF + autoTable — zero server cost.
  */
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { formatDDMMYYYY, todayISO } from './dates';
 import { formatINRPdf } from './money';
 import { formatLitres, formatMinutesHHMM, fromReadingTenths } from './fleetUtils';
@@ -67,7 +65,11 @@ export interface SiteBinderInput {
   getPartyBalancePaise: (id: string) => number;
 }
 
-export function generateSiteBinderPdf(input: SiteBinderInput): void {
+export async function generateSiteBinderPdf(input: SiteBinderInput): Promise<void> {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const {
     companyName,
     projectLabel,

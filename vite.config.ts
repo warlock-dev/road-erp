@@ -49,8 +49,25 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        // Phase 4: Keep heavy on-demand Excel/PDF chunks OUT of initial precache
+        globIgnores: [
+          '**/xlsx-*.js',
+          '**/pdf-*.js',
+          '**/html2canvas*.js',
+          '**/purify*.js',
+          '**/index.es-*.js',
+        ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         runtimeCaching: [
+          {
+            // Cache Excel/PDF chunks CacheFirst after first use so offline export keeps working!
+            urlPattern: /\/assets\/(xlsx|pdf|html2canvas|purify|index\.es)[^/]*\.js$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'export-chunks-cache',
+              expiration: { maxEntries: 15, maxAgeSeconds: 60 * 60 * 24 * 365 },
+            },
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
