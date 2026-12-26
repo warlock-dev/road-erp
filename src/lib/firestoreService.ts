@@ -885,85 +885,60 @@ export async function resolveAlert(
 export async function commitCashbookImport(
   actor: UserProfile,
   batchMeta: ImportBatch,
-  entries: CashEntry[]
+  entries: CashEntry[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
   const firestore = requireDb();
+  const fyStartMonth = opts?.fyStartMonth ?? 4;
+  const nowIso = new Date().toISOString();
   let importedCount = 0;
   let skippedExistingCount = 0;
 
-  // Check existing deterministic doc IDs to guarantee idempotency across repeated imports
   const existingIds = new Set<string>();
   const existingSnap = await getDocs(
     query(collection(firestore, 'cashEntries'), where('importMeta.fileName', '==', batchMeta.fileName))
   );
   existingSnap.forEach((d) => existingIds.add(d.id));
 
-  const newEntries = entries.filter((e) => {
-    if (existingIds.has(e.id)) {
+  const newEntries: CashEntry[] = [];
+  for (const e of entries) {
+    const legacyId = opts?.legacyIdsByNewId?.[e.id];
+    if (existingIds.has(e.id) || (legacyId && existingIds.has(legacyId))) {
       skippedExistingCount++;
-      return false;
+      continue;
     }
-    return true;
-  });
+    const snap = await getDoc(doc(firestore, 'cashEntries', e.id));
+    if (snap.exists()) {
+      skippedExistingCount++;
+      continue;
+    }
+    if (legacyId) {
+      const legacySnap = await getDoc(doc(firestore, 'cashEntries', legacyId));
+      if (legacySnap.exists()) {
+        skippedExistingCount++;
+        continue;
+      }
+    }
+    newEntries.push(e);
+  }
 
-  // Chunk writes into batches of 90 entries (max ~360 ops, safely under Firestore's 500-op hard limit!)
-  const chunkSize = 90;
+  // Apply pure effectsOf() for every imported cash entry (updates holders, partyLedger, handovers, summaryDaily!)
+  const chunkSize = 55;
   for (let i = 0; i < newEntries.length; i += chunkSize) {
     const chunk = newEntries.slice(i, i + chunkSize);
     const batch = writeBatch(firestore);
     for (const e of chunk) {
       batch.set(doc(firestore, 'cashEntries', e.id), cleanUndefined({ ...e, updatedAt: serverTimestamp() }));
-      const delta = isCashInflow(e.entryType) ? e.amountPaise : -e.amountPaise;
-      batch.set(
-        doc(firestore, 'summaryBalances', `holder_${e.holderId}`),
-        {
-          id: `holder_${e.holderId}`,
-          entityType: 'holder',
-          entityId: e.holderId,
-          balancePaise: increment(delta),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
+      const eff = effectsOf(
+        { kind: 'cashEntry', rec: e },
+        { fyStartMonth, actorUid: actor.uid, nowIso }
       );
-      if (e.partyId && !isCashInflow(e.entryType)) {
-        batch.set(
-          doc(firestore, 'partyLedger', `pl_${e.id}`),
-          cleanUndefined({
-            id: `pl_${e.id}`,
-            date: e.date,
-            fy: e.fy,
-            partyId: e.partyId,
-            projectId: e.projectId,
-            direction: 'paid_or_adv',
-            amountPaise: e.amountPaise,
-            sourceType: 'import',
-            sourceId: e.id,
-            note: `Imported (${batchMeta.sheetName} R${e.importMeta?.rowNumber ?? ''}): ${e.particular}`.slice(0, 500),
-            createdBy: actor.uid,
-            deleted: false,
-            importMeta: e.importMeta,
-            clientCreatedAt: e.clientCreatedAt,
-            updatedAt: serverTimestamp(),
-          })
-        );
-        batch.set(
-          doc(firestore, 'summaryBalances', `party_${e.partyId}`),
-          {
-            id: `party_${e.partyId}`,
-            entityType: 'party',
-            entityId: e.partyId,
-            balancePaise: increment(-e.amountPaise),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
+      await applyEffectsToBatch(batch, eff, actor.uid, 'Imported cash entry', true);
       importedCount++;
     }
     await batch.commit();
   }
 
-  // Write importBatch reconciliation record + audit log
   const finalBatch = writeBatch(firestore);
   const fullBatchMeta: ImportBatch = {
     ...batchMeta,
@@ -1198,55 +1173,30 @@ export async function saveSubcontract(
   actor: UserProfile,
   data: Subcontract,
   oldData: Subcontract | null,
-  reason?: string
+  reason?: string,
+  settings?: CompanySettings
 ): Promise<void> {
   const firestore = requireDb();
   const batch = writeBatch(firestore);
+  const fyStartMonth = settings?.fyStartMonth ?? 4;
+  const nowIso = new Date().toISOString();
   batch.set(
     doc(firestore, 'subcontracts', data.id),
     cleanUndefined({ ...data, deleted: false, updatedAt: serverTimestamp() }),
     { merge: true }
   );
-  // Post opening balance diff to partyLedger if changed on creation/edit
-  const openDiff = (data.openingBalancePaise || 0) - (oldData?.openingBalancePaise || 0);
-  if (openDiff !== 0) {
-    const openId = `pl_scopen_${data.id}`;
-    const existingScOpen = await getExistingClientCreatedAt(
-      'partyLedger',
-      openId,
-      new Date().toISOString()
-    );
-    batch.set(
-      doc(firestore, 'partyLedger', openId),
-      cleanUndefined({
-        id: openId,
-        date: data.startDate,
-        fy: getFY(data.startDate, 4),
-        partyId: data.partyId,
-        projectId: data.projectId,
-        direction: data.openingBalancePaise >= 0 ? 'earned_or_billed' : 'paid_or_adv',
-        amountPaise: Math.abs(data.openingBalancePaise),
-        sourceType: 'subcontract',
-        sourceId: data.id,
-        note: `Subcontract opening: ${data.description}`.slice(0, 500),
-        createdBy: oldData?.createdBy || actor.uid,
-        deleted: false,
-        clientCreatedAt: existingScOpen.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${data.partyId}`),
-      {
-        id: `party_${data.partyId}`,
-        entityType: 'party',
-        entityId: data.partyId,
-        balancePaise: increment(openDiff),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  // Item 16: pure diffEffects moves opening balance cleanly on party change,
+  // soft-deletes if opening becomes 0, and respects settings.fyStartMonth.
+  const oldEff = effectsOf(
+    { kind: 'subcontract', rec: oldData && !oldData.deleted ? oldData : null },
+    { fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  const nextEff = effectsOf(
+    { kind: 'subcontract', rec: data },
+    { fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  const diff = diffEffects(nextEff, oldEff);
+  await applyEffectsToBatch(batch, diff, actor.uid, reason || 'Subcontract updated');
   appendAudit(batch, actor, oldData ? 'update' : 'create', 'subcontracts', data.id, oldData, data, reason);
   await batch.commit();
 }
@@ -1268,79 +1218,23 @@ export async function saveSubcontractEntry(
   }
   const batch = writeBatch(firestore);
   const old = opts?.oldEntry;
-
-  // Reverse old measurement ledger impact if editing
-  if (old && !old.deleted && old.entryType === 'measurement' && old.amountPaise) {
-    batch.set(
-      doc(firestore, 'partyLedger', `pl_sc_${old.id}`),
-      { deleted: true, deletedReason: 'Edited measurement', updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${old.partyId}`),
-      {
-        id: `party_${old.partyId}`,
-        entityType: 'party',
-        entityId: old.partyId,
-        balancePaise: increment(-old.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const nowIso = new Date().toISOString();
 
   batch.set(
     doc(firestore, 'subcontractEntries', entry.id),
     cleanUndefined({ ...entry, deleted: false, updatedAt: serverTimestamp() })
   );
 
-  // Auto-post earned amount to partyLedger on measurement
-  if (entry.entryType === 'measurement' && entry.amountPaise && entry.amountPaise > 0) {
-    const ledgerId = `pl_sc_${entry.id}`;
-    batch.set(
-      doc(firestore, 'partyLedger', ledgerId),
-      cleanUndefined({
-        id: ledgerId,
-        date: entry.date,
-        fy: entry.fy,
-        partyId: entry.partyId,
-        projectId: entry.projectId,
-        direction: 'earned_or_billed',
-        amountPaise: entry.amountPaise,
-        sourceType: 'subcontract',
-        sourceId: entry.subcontractId,
-        note: `Work measured: ${(entry.qtyScaled || 0) / 1000} ${entry.unit || ''} @ ${formatINR(entry.ratePaiseApplied || 0)}`,
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: entry.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${entry.partyId}`),
-      {
-        id: `party_${entry.partyId}`,
-        entityType: 'party',
-        entityId: entry.partyId,
-        balancePaise: increment(entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryDaily', `${entry.projectId}_${entry.date}`),
-      {
-        id: `${entry.projectId}_${entry.date}`,
-        projectId: entry.projectId,
-        date: entry.date,
-        fy: entry.fy,
-        subcontractPaise: increment(entry.amountPaise - (old?.amountPaise || 0)),
-        entryCount: increment(old ? 0 : 1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  // Item 11: pure diffEffects reverses old project/date summaryDaily even when date changes or amount is 0!
+  const oldEff = effectsOf(
+    { kind: 'subcontractEntry', rec: old && !old.deleted ? old : null },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  const nextEff = effectsOf(
+    { kind: 'subcontractEntry', rec: entry },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  await applyEffectsToBatch(batch, diffEffects(nextEff, oldEff), actor.uid, 'Edited measurement');
 
   if (opts?.dupLengthAlert) {
     const alertId = newClientId('alr');
@@ -1357,7 +1251,7 @@ export async function saveSubcontractEntry(
         message: opts.dupLengthAlert,
         resolved: false,
         createdBy: actor.uid,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         updatedAt: serverTimestamp(),
       })
     );
@@ -1383,37 +1277,11 @@ export async function softDeleteSubcontractEntry(
     { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  if (entry.entryType === 'measurement' && entry.amountPaise) {
-    batch.set(
-      doc(firestore, 'partyLedger', `pl_sc_${entry.id}`),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${entry.partyId}`),
-      {
-        id: `party_${entry.partyId}`,
-        entityType: 'party',
-        entityId: entry.partyId,
-        balancePaise: increment(-entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryDaily', `${entry.projectId}_${entry.date}`),
-      {
-        id: `${entry.projectId}_${entry.date}`,
-        projectId: entry.projectId,
-        date: entry.date,
-        fy: entry.fy,
-        subcontractPaise: increment(-entry.amountPaise),
-        entryCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const oldEff = effectsOf(
+    { kind: 'subcontractEntry', rec: entry },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString() }
+  );
+  await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'subcontractEntries', entry.id, entry, { ...entry, deleted: true }, reason);
   await batch.commit();
 }
@@ -1538,110 +1406,30 @@ export async function saveAttendanceBatch(
 export async function savePaymentRun(
   actor: UserProfile,
   settings: CompanySettings,
-  run: PaymentRun
+  run: PaymentRun,
+  partyProjectMap?: Record<string, string | undefined>
 ): Promise<{ cashEntriesCreated: number }> {
   const firestore = requireDb();
   if (actor.role !== 'owner' && isDateLocked(run.paymentDate, settings.lockedUntilDate)) {
     throw new Error(`Payment date ${run.paymentDate} is inside the locked period.`);
   }
   const nowIso = new Date().toISOString();
-  const fy = getFY(run.paymentDate, settings.fyStartMonth);
   const batch = writeBatch(firestore);
-  let cashEntriesCreated = 0;
 
   batch.set(
     doc(firestore, 'paymentRuns', run.id),
     cleanUndefined({ ...run, deleted: false, updatedAt: serverTimestamp() })
   );
 
-  if (run.status === 'completed') {
-    for (const line of run.lines) {
-      if (line.paidPaise <= 0) continue;
-      const lineRefId = `pr_${run.id}_${line.partyId}`;
-
-      // Post to partyLedger (single source of truth)
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_${lineRefId}`),
-        cleanUndefined({
-          id: `pl_${lineRefId}`,
-          date: run.paymentDate,
-          fy,
-          partyId: line.partyId,
-          projectId: run.projectIds[0] || undefined,
-          direction: 'paid_or_adv',
-          amountPaise: line.paidPaise,
-          sourceType: 'payment_run',
-          sourceId: run.id,
-          note: `Weekly Pay (${run.weekLabel}) ${line.mode.toUpperCase()}${line.note ? `: ${line.note}` : ''}`,
-          createdBy: actor.uid,
-          deleted: false,
-          clientCreatedAt: nowIso,
-          updatedAt: serverTimestamp(),
-        })
-      );
-
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${line.partyId}`),
-        {
-          id: `party_${line.partyId}`,
-          entityType: 'party',
-          entityId: line.partyId,
-          balancePaise: increment(-line.paidPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      // Deduct from Cash Holder cashbook if a holder was chosen for this payment line
-      if (line.holderId) {
-        const ceId = `ce_${lineRefId}`;
-        batch.set(
-          doc(firestore, 'cashEntries', ceId),
-          cleanUndefined({
-            id: ceId,
-            date: run.paymentDate,
-            fy,
-            holderId: line.holderId,
-            entryType: 'payment',
-            amountPaise: line.paidPaise,
-            mode: line.mode,
-            category: 'Weekly Payment Run',
-            costBucket:
-              line.partyType === 'subcontractor'
-                ? 'subcontract'
-                : line.partyType === 'staff' || line.partyType === 'labour'
-                  ? 'labour'
-                  : line.partyType === 'fuel_pump'
-                    ? 'diesel'
-                    : line.partyType === 'hire_owner'
-                      ? 'machine'
-                      : line.partyType === 'landlord'
-                        ? 'overhead'
-                        : 'material',
-            projectId: run.projectIds[0] || undefined,
-            partyId: line.partyId,
-            linkedRef: run.id,
-            particular: `Weekly pay to ${line.partyName} (${run.weekLabel})`.slice(0, 500),
-            createdBy: actor.uid,
-            deleted: false,
-            clientCreatedAt: nowIso,
-            updatedAt: serverTimestamp(),
-          })
-        );
-        batch.set(
-          doc(firestore, 'summaryBalances', `holder_${line.holderId}`),
-          {
-            id: `holder_${line.holderId}`,
-            entityType: 'holder',
-            entityId: line.holderId,
-            balancePaise: increment(-line.paidPaise),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-        cashEntriesCreated++;
-      }
-    }
+  // Item 7: effectsOf infers projectId when single-project run or partyProjectMap has one project
+  const eff = effectsOf(
+    { kind: 'paymentRun', rec: run, partyProjectMap },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Payment run updated', true);
+  let cashEntriesCreated = 0;
+  for (const [, spec] of eff.derived) {
+    if (spec.collection === 'cashEntries' && spec.active) cashEntriesCreated++;
   }
 
   appendAudit(batch, actor, 'create', 'paymentRuns', run.id, null, {
@@ -1656,81 +1444,25 @@ export async function savePaymentRun(
 export async function commitAttendanceImport(
   actor: UserProfile,
   batchMeta: ImportBatch,
-  records: AttendanceRecord[]
+  records: AttendanceRecord[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
-  const firestore = requireDb();
-  const existingSnap = await getDocs(
-    query(collection(firestore, 'attendance'), where('importMeta.fileName', '==', batchMeta.fileName))
-  );
-  const existingIds = new Set<string>();
-  existingSnap.forEach((d) => existingIds.add(d.id));
-
-  const toWrite = records.filter((r) => !existingIds.has(r.id));
-  const skippedExistingCount = records.length - toWrite.length;
-
-  let importedCount = 0;
-  const chunkSize = 150;
-  for (let i = 0; i < toWrite.length; i += chunkSize) {
-    const batch = writeBatch(firestore);
-    for (const r of toWrite.slice(i, i + chunkSize)) {
-      batch.set(doc(firestore, 'attendance', r.id), cleanUndefined({ ...r, updatedAt: serverTimestamp() }));
-      importedCount++;
-    }
-    await batch.commit();
-  }
-
-  const finalBatch = writeBatch(firestore);
-  finalBatch.set(
-    doc(firestore, 'importBatches', batchMeta.id),
-    cleanUndefined({
-      ...batchMeta,
-      importedRows: importedCount,
-      skippedRows: batchMeta.skippedRows + skippedExistingCount,
-    })
-  );
-  appendAudit(finalBatch, actor, 'import', 'importBatches', batchMeta.id, null, { importedCount, skippedExistingCount });
-  await finalBatch.commit();
-  return { importedCount, skippedExistingCount };
+  return commitImportWithEffects('attendance', actor, batchMeta, records, (rec) => ({
+    kind: 'attendance',
+    rec,
+  }), opts);
 }
 
 export async function commitSubcontractImport(
   actor: UserProfile,
   batchMeta: ImportBatch,
-  entries: SubcontractEntry[]
+  entries: SubcontractEntry[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
-  const firestore = requireDb();
-  const existingSnap = await getDocs(
-    query(collection(firestore, 'subcontractEntries'), where('importMeta.fileName', '==', batchMeta.fileName))
-  );
-  const existingIds = new Set<string>();
-  existingSnap.forEach((d) => existingIds.add(d.id));
-
-  const toWrite = entries.filter((e) => !existingIds.has(e.id));
-  const skippedExistingCount = entries.length - toWrite.length;
-
-  let importedCount = 0;
-  const chunkSize = 150;
-  for (let i = 0; i < toWrite.length; i += chunkSize) {
-    const batch = writeBatch(firestore);
-    for (const e of toWrite.slice(i, i + chunkSize)) {
-      batch.set(doc(firestore, 'subcontractEntries', e.id), cleanUndefined({ ...e, updatedAt: serverTimestamp() }));
-      importedCount++;
-    }
-    await batch.commit();
-  }
-
-  const finalBatch = writeBatch(firestore);
-  finalBatch.set(
-    doc(firestore, 'importBatches', batchMeta.id),
-    cleanUndefined({
-      ...batchMeta,
-      importedRows: importedCount,
-      skippedRows: batchMeta.skippedRows + skippedExistingCount,
-    })
-  );
-  appendAudit(finalBatch, actor, 'import', 'importBatches', batchMeta.id, null, { importedCount, skippedExistingCount });
-  await finalBatch.commit();
-  return { importedCount, skippedExistingCount };
+  return commitImportWithEffects('subcontractEntries', actor, batchMeta, entries, (rec) => ({
+    kind: 'subcontractEntry',
+    rec,
+  }), opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -1747,6 +1479,12 @@ export async function saveFuelPurchase(
   if (actor.role !== 'owner' && isDateLocked(entry.date, settings.lockedUntilDate)) {
     throw new Error(`Date ${entry.date} is inside the locked period.`);
   }
+  // Item 15: never silently drop a cash/UPI payment!
+  if ((entry.paymentType === 'cash' || entry.paymentType === 'upi') && !entry.paidFromHolderId) {
+    throw new Error(
+      `A ${entry.paymentType.toUpperCase()} diesel purchase requires selecting the Cash Holder who paid (or select Credit).`
+    );
+  }
   const nowIso = new Date().toISOString();
   const batch = writeBatch(firestore);
 
@@ -1755,102 +1493,11 @@ export async function saveFuelPurchase(
     cleanUndefined({ ...entry, deleted: false, updatedAt: serverTimestamp() })
   );
 
-  // Add fuel to project site tank stock (always calculated from movements)
-  batch.set(
-    doc(firestore, 'summaryBalances', `tank_${entry.projectId}`),
-    {
-      id: `tank_${entry.projectId}`,
-      entityType: 'tank',
-      entityId: entry.projectId,
-      balancePaise: increment(entry.qtyMl), // stored in ml for exact integer balance!
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
+  const eff = effectsOf(
+    { kind: 'fuelPurchase', rec: entry },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
   );
-
-  // Single-entry financial posting: credit -> pump ledger; cash/upi -> cashbook expense
-  if (entry.paymentType === 'credit') {
-    const plId = `pl_fp_${entry.id}`;
-    batch.set(
-      doc(firestore, 'partyLedger', plId),
-      cleanUndefined({
-        id: plId,
-        date: entry.date,
-        fy: entry.fy,
-        partyId: entry.pumpPartyId,
-        projectId: entry.projectId,
-        direction: 'earned_or_billed',
-        amountPaise: entry.amountPaise,
-        sourceType: 'fuel_purchase',
-        sourceId: entry.id,
-        note: `Diesel ${entry.qtyMl / 1000} L @ ${formatINR(entry.ratePaisePerL)}/L${entry.slipNo ? ` (Slip ${entry.slipNo})` : ''}`,
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: entry.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${entry.pumpPartyId}`),
-      {
-        id: `party_${entry.pumpPartyId}`,
-        entityType: 'party',
-        entityId: entry.pumpPartyId,
-        balancePaise: increment(entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } else if (entry.paidFromHolderId) {
-    const ceId = `ce_fp_${entry.id}`;
-    batch.set(
-      doc(firestore, 'cashEntries', ceId),
-      cleanUndefined({
-        id: ceId,
-        date: entry.date,
-        fy: entry.fy,
-        holderId: entry.paidFromHolderId,
-        entryType: 'expense',
-        amountPaise: entry.amountPaise,
-        mode: entry.paymentType === 'upi' ? 'upi' : 'cash',
-        category: 'Diesel',
-        costBucket: 'diesel',
-        projectId: entry.projectId,
-        partyId: entry.pumpPartyId,
-        linkedRef: entry.id,
-        particular: `Diesel ${entry.qtyMl / 1000} L (${entry.pumpName || 'Pump'})${entry.slipNo ? ` Slip ${entry.slipNo}` : ''}`.slice(0, 500),
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: entry.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${entry.paidFromHolderId}`),
-      {
-        id: `holder_${entry.paidFromHolderId}`,
-        entityType: 'holder',
-        entityId: entry.paidFromHolderId,
-        balancePaise: increment(-entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  batch.set(
-    doc(firestore, 'summaryDaily', `${entry.projectId}_${entry.date}`),
-    {
-      id: `${entry.projectId}_${entry.date}`,
-      projectId: entry.projectId,
-      date: entry.date,
-      fy: entry.fy,
-      dieselPaise: increment(entry.amountPaise),
-      entryCount: increment(1),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Fuel purchase saved', true);
 
   if (opts?.dupSlipAlert) {
     const alertId = newClientId('alr');
@@ -1893,65 +1540,11 @@ export async function softDeleteFuelPurchase(
     { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  batch.set(
-    doc(firestore, 'summaryBalances', `tank_${entry.projectId}`),
-    {
-      id: `tank_${entry.projectId}`,
-      entityType: 'tank',
-      entityId: entry.projectId,
-      balancePaise: increment(-entry.qtyMl),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
+  const oldEff = effectsOf(
+    { kind: 'fuelPurchase', rec: entry },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString() }
   );
-  if (entry.paymentType === 'credit') {
-    batch.set(
-      doc(firestore, 'partyLedger', `pl_fp_${entry.id}`),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${entry.pumpPartyId}`),
-      {
-        id: `party_${entry.pumpPartyId}`,
-        entityType: 'party',
-        entityId: entry.pumpPartyId,
-        balancePaise: increment(-entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } else if (entry.paidFromHolderId) {
-    batch.set(
-      doc(firestore, 'cashEntries', `ce_fp_${entry.id}`),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${entry.paidFromHolderId}`),
-      {
-        id: `holder_${entry.paidFromHolderId}`,
-        entityType: 'holder',
-        entityId: entry.paidFromHolderId,
-        balancePaise: increment(entry.amountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-  batch.set(
-    doc(firestore, 'summaryDaily', `${entry.projectId}_${entry.date}`),
-    {
-      id: `${entry.projectId}_${entry.date}`,
-      projectId: entry.projectId,
-      date: entry.date,
-      fy: entry.fy,
-      dieselPaise: increment(-entry.amountPaise),
-      entryCount: increment(-1),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'fuelPurchases', entry.id, entry, { ...entry, deleted: true }, reason);
   await batch.commit();
 }
@@ -1974,68 +1567,11 @@ export async function saveMachineLog(
     cleanUndefined({ ...log, deleted: false, updatedAt: serverTimestamp() })
   );
 
-  // Deduct diesel issued from site tank stock
-  if (log.dieselMl > 0) {
-    batch.set(
-      doc(firestore, 'summaryBalances', `tank_${log.projectId}`),
-      {
-        id: `tank_${log.projectId}`,
-        entityType: 'tank',
-        entityId: log.projectId,
-        balancePaise: increment(-log.dieselMl),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  // Auto-post hire charge to owner's partyLedger if hired machine
-  if (log.ownerPartyId && log.hireAmountPaise && log.hireAmountPaise > 0) {
-    const plId = `pl_ml_${log.id}`;
-    batch.set(
-      doc(firestore, 'partyLedger', plId),
-      cleanUndefined({
-        id: plId,
-        date: log.date,
-        fy: log.fy,
-        partyId: log.ownerPartyId,
-        projectId: log.projectId,
-        direction: 'earned_or_billed',
-        amountPaise: log.hireAmountPaise,
-        sourceType: 'machine_hire',
-        sourceId: log.id,
-        note: `Hire: ${log.assetName || log.assetCode || 'Machine'} (${Math.floor(log.runningMinutes / 60)}:${String(log.runningMinutes % 60).padStart(2, '0')} hr)`,
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: log.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${log.ownerPartyId}`),
-      {
-        id: `party_${log.ownerPartyId}`,
-        entityType: 'party',
-        entityId: log.ownerPartyId,
-        balancePaise: increment(log.hireAmountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryDaily', `${log.projectId}_${log.date}`),
-      {
-        id: `${log.projectId}_${log.date}`,
-        projectId: log.projectId,
-        date: log.date,
-        fy: log.fy,
-        machinePaise: increment(log.hireAmountPaise),
-        entryCount: increment(1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const eff = effectsOf(
+    { kind: 'machineLog', rec: log },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Machine log saved', true);
 
   for (const al of alertsToRaise) {
     const alertId = newClientId('alr');
@@ -2078,50 +1614,11 @@ export async function softDeleteMachineLog(
     { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  if (log.dieselMl > 0) {
-    batch.set(
-      doc(firestore, 'summaryBalances', `tank_${log.projectId}`),
-      {
-        id: `tank_${log.projectId}`,
-        entityType: 'tank',
-        entityId: log.projectId,
-        balancePaise: increment(log.dieselMl),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-  if (log.ownerPartyId && log.hireAmountPaise) {
-    batch.set(
-      doc(firestore, 'partyLedger', `pl_ml_${log.id}`),
-      { deleted: true, deletedReason: reason, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `party_${log.ownerPartyId}`),
-      {
-        id: `party_${log.ownerPartyId}`,
-        entityType: 'party',
-        entityId: log.ownerPartyId,
-        balancePaise: increment(-log.hireAmountPaise),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    batch.set(
-      doc(firestore, 'summaryDaily', `${log.projectId}_${log.date}`),
-      {
-        id: `${log.projectId}_${log.date}`,
-        projectId: log.projectId,
-        date: log.date,
-        fy: log.fy,
-        machinePaise: increment(-log.hireAmountPaise),
-        entryCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
+  const oldEff = effectsOf(
+    { kind: 'machineLog', rec: log },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString() }
+  );
+  await applyEffectsToBatch(batch, diffEffects(emptyEffects(), oldEff), actor.uid, reason);
   appendAudit(batch, actor, 'delete', 'machineLogs', log.id, log, { ...log, deleted: true }, reason);
   await batch.commit();
 }
@@ -2129,75 +1626,25 @@ export async function softDeleteMachineLog(
 export async function commitFuelImport(
   actor: UserProfile,
   batchMeta: ImportBatch,
-  rows: FuelPurchase[]
+  rows: FuelPurchase[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
-  const firestore = requireDb();
-  const existingSnap = await getDocs(
-    query(collection(firestore, 'fuelPurchases'), where('importMeta.fileName', '==', batchMeta.fileName))
-  );
-  const existingIds = new Set<string>();
-  existingSnap.forEach((d) => existingIds.add(d.id));
-  const toWrite = rows.filter((r) => !existingIds.has(r.id));
-  const skippedExistingCount = rows.length - toWrite.length;
-
-  let importedCount = 0;
-  for (let i = 0; i < toWrite.length; i += 150) {
-    const batch = writeBatch(firestore);
-    for (const r of toWrite.slice(i, i + 150)) {
-      batch.set(doc(firestore, 'fuelPurchases', r.id), cleanUndefined({ ...r, updatedAt: serverTimestamp() }));
-      importedCount++;
-    }
-    await batch.commit();
-  }
-  const finalBatch = writeBatch(firestore);
-  finalBatch.set(
-    doc(firestore, 'importBatches', batchMeta.id),
-    cleanUndefined({
-      ...batchMeta,
-      importedRows: importedCount,
-      skippedRows: batchMeta.skippedRows + skippedExistingCount,
-    })
-  );
-  appendAudit(finalBatch, actor, 'import', 'importBatches', batchMeta.id, null, { importedCount, skippedExistingCount });
-  await finalBatch.commit();
-  return { importedCount, skippedExistingCount };
+  return commitImportWithEffects('fuelPurchases', actor, batchMeta, rows, (rec) => ({
+    kind: 'fuelPurchase',
+    rec,
+  }), opts);
 }
 
 export async function commitMachineLogsImport(
   actor: UserProfile,
   batchMeta: ImportBatch,
-  rows: MachineLog[]
+  rows: MachineLog[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
-  const firestore = requireDb();
-  const existingSnap = await getDocs(
-    query(collection(firestore, 'machineLogs'), where('importMeta.fileName', '==', batchMeta.fileName))
-  );
-  const existingIds = new Set<string>();
-  existingSnap.forEach((d) => existingIds.add(d.id));
-  const toWrite = rows.filter((r) => !existingIds.has(r.id));
-  const skippedExistingCount = rows.length - toWrite.length;
-
-  let importedCount = 0;
-  for (let i = 0; i < toWrite.length; i += 150) {
-    const batch = writeBatch(firestore);
-    for (const r of toWrite.slice(i, i + 150)) {
-      batch.set(doc(firestore, 'machineLogs', r.id), cleanUndefined({ ...r, updatedAt: serverTimestamp() }));
-      importedCount++;
-    }
-    await batch.commit();
-  }
-  const finalBatch = writeBatch(firestore);
-  finalBatch.set(
-    doc(firestore, 'importBatches', batchMeta.id),
-    cleanUndefined({
-      ...batchMeta,
-      importedRows: importedCount,
-      skippedRows: batchMeta.skippedRows + skippedExistingCount,
-    })
-  );
-  appendAudit(finalBatch, actor, 'import', 'importBatches', batchMeta.id, null, { importedCount, skippedExistingCount });
-  await finalBatch.commit();
-  return { importedCount, skippedExistingCount };
+  return commitImportWithEffects('machineLogs', actor, batchMeta, rows, (rec) => ({
+    kind: 'machineLog',
+    rec,
+  }), opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -2219,142 +1666,11 @@ export async function saveProcurement(
 
   batch.set(doc(firestore, 'procurements', proc.id), cleanUndefined({ ...proc, deleted: false, updatedAt: serverTimestamp() }));
 
-  // Auto-post stock IN movement
-  const smId = `sm_proc_${proc.id}`;
-  batch.set(
-    doc(firestore, 'stockMovements', smId),
-    cleanUndefined({
-      id: smId,
-      date: proc.date,
-      fy: proc.fy,
-      projectId: proc.projectId,
-      materialId: proc.materialId,
-      materialName: proc.materialName,
-      direction: 'in',
-      qtyScaled: proc.qtyScaled,
-      unit: proc.unit,
-      ratePaise: proc.ratePaise,
-      amountPaise: proc.amountPaise,
-      refType: 'purchase',
-      refId: proc.id,
-      partyId: proc.partyId,
-      remarks: proc.challanOrRstNo ? `Challan/RST ${proc.challanOrRstNo}` : proc.remarks,
-      createdBy: actor.uid,
-      deleted: false,
-      clientCreatedAt: proc.clientCreatedAt,
-      updatedAt: serverTimestamp(),
-    })
+  const eff = effectsOf(
+    { kind: 'procurement', rec: proc },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso }
   );
-
-  // Auto-post billed amount to supplier ledger
-  const plId = `pl_proc_${proc.id}`;
-  batch.set(
-    doc(firestore, 'partyLedger', plId),
-    cleanUndefined({
-      id: plId,
-      date: proc.date,
-      fy: proc.fy,
-      partyId: proc.partyId,
-      projectId: proc.projectId,
-      direction: 'earned_or_billed',
-      amountPaise: proc.amountPaise,
-      sourceType: 'procurement',
-      sourceId: proc.id,
-      note: `${proc.materialName || 'Material'} ${proc.qtyScaled / 1000} ${proc.unit}${proc.challanOrRstNo ? ` (RST ${proc.challanOrRstNo})` : ''}`,
-      createdBy: actor.uid,
-      deleted: false,
-      clientCreatedAt: proc.clientCreatedAt,
-      updatedAt: serverTimestamp(),
-    })
-  );
-
-  const paid = proc.paidAmountPaise || 0;
-  batch.set(
-    doc(firestore, 'summaryBalances', `party_${proc.partyId}`),
-    {
-      id: `party_${proc.partyId}`,
-      entityType: 'party',
-      entityId: proc.partyId,
-      balancePaise: increment(proc.amountPaise - paid),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  // Post spot payment to partyLedger too so LedgersScreen & PaymentRunScreen match summaryBalances 100%!
-  if (paid > 0) {
-    const plPaidId = `pl_proc_paid_${proc.id}`;
-    batch.set(
-      doc(firestore, 'partyLedger', plPaidId),
-      cleanUndefined({
-        id: plPaidId,
-        date: proc.date,
-        fy: proc.fy,
-        partyId: proc.partyId,
-        projectId: proc.projectId,
-        direction: 'paid_or_adv',
-        amountPaise: paid,
-        sourceType: 'procurement',
-        sourceId: proc.id,
-        note: `Spot paid (${(proc.paymentMode || 'cash').toUpperCase()}): ${proc.materialName || 'Material'}`.slice(0, 500),
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: proc.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-  }
-
-  if (paid > 0 && proc.paidFromHolderId) {
-    const ceId = `ce_proc_${proc.id}`;
-    batch.set(
-      doc(firestore, 'cashEntries', ceId),
-      cleanUndefined({
-        id: ceId,
-        date: proc.date,
-        fy: proc.fy,
-        holderId: proc.paidFromHolderId,
-        entryType: 'expense',
-        amountPaise: paid,
-        mode: proc.paymentMode || 'cash',
-        category: 'Material',
-        costBucket: 'material',
-        projectId: proc.projectId,
-        partyId: proc.partyId,
-        linkedRef: proc.id,
-        particular: `Paid on receipt: ${proc.materialName || 'Material'} (${proc.partyName || ''})`.slice(0, 500),
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: proc.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${proc.paidFromHolderId}`),
-      {
-        id: `holder_${proc.paidFromHolderId}`,
-        entityType: 'holder',
-        entityId: proc.paidFromHolderId,
-        balancePaise: increment(-paid),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  batch.set(
-    doc(firestore, 'summaryDaily', `${proc.projectId}_${proc.date}`),
-    {
-      id: `${proc.projectId}_${proc.date}`,
-      projectId: proc.projectId,
-      date: proc.date,
-      fy: proc.fy,
-      materialPaise: increment(proc.amountPaise),
-      entryCount: increment(1),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Procurement saved', true);
 
   if (dupAlert) {
     const alertId = newClientId('alr');
@@ -2419,35 +1735,18 @@ export async function saveStockMovement(
 
 export async function createSiteTransfer(
   actor: UserProfile,
-  transfer: SiteTransfer
+  transfer: SiteTransfer,
+  settings?: CompanySettings
 ): Promise<void> {
   const firestore = requireDb();
   const batch = writeBatch(firestore);
+  const fyStartMonth = settings?.fyStartMonth ?? 4;
   batch.set(doc(firestore, 'siteTransfers', transfer.id), cleanUndefined({ ...transfer, deleted: false, updatedAt: serverTimestamp() }));
-  if (transfer.itemType === 'material' && transfer.materialId) {
-    const smId = `sm_trout_${transfer.id}`;
-    batch.set(
-      doc(firestore, 'stockMovements', smId),
-      cleanUndefined({
-        id: smId,
-        date: transfer.dateSent,
-        fy: getFY(transfer.dateSent, 4),
-        projectId: transfer.fromProjectId,
-        materialId: transfer.materialId,
-        materialName: transfer.itemName,
-        direction: 'out',
-        qtyScaled: transfer.qtyScaled,
-        unit: transfer.unit,
-        refType: 'transfer_out',
-        refId: transfer.id,
-        remarks: `Sent to ${transfer.toSiteName || transfer.toProjectId}`,
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: transfer.clientCreatedAt,
-        updatedAt: serverTimestamp(),
-      })
-    );
-  }
+  const eff = effectsOf(
+    { kind: 'siteTransfer', rec: transfer },
+    { fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString() }
+  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Transfer sent', true);
   appendAudit(batch, actor, 'create', 'siteTransfers', transfer.id, null, transfer);
   await batch.commit();
 }
@@ -2456,40 +1755,35 @@ export async function confirmSiteTransfer(
   actor: UserProfile,
   transfer: SiteTransfer,
   status: 'confirmed' | 'disputed',
-  confirmedDate: string
+  confirmedDate: string,
+  settings?: CompanySettings
 ): Promise<void> {
   const firestore = requireDb();
   const batch = writeBatch(firestore);
+  const fyStartMonth = settings?.fyStartMonth ?? 4;
+  const nowIso = new Date().toISOString();
+  const nextTransfer: SiteTransfer = {
+    ...transfer,
+    status,
+    confirmedDate,
+    confirmedBy: actor.uid,
+  };
   batch.set(
     doc(firestore, 'siteTransfers', transfer.id),
     { status, confirmedDate, confirmedBy: actor.uid, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  if (status === 'confirmed' && transfer.itemType === 'material' && transfer.materialId) {
-    const smId = `sm_trin_${transfer.id}`;
-    batch.set(
-      doc(firestore, 'stockMovements', smId),
-      cleanUndefined({
-        id: smId,
-        date: confirmedDate,
-        fy: getFY(confirmedDate, 4),
-        projectId: transfer.toProjectId,
-        materialId: transfer.materialId,
-        materialName: transfer.itemName,
-        direction: 'in',
-        qtyScaled: transfer.qtyScaled,
-        unit: transfer.unit,
-        refType: 'transfer_in',
-        refId: transfer.id,
-        remarks: `Received from ${transfer.fromSiteName || transfer.fromProjectId}`,
-        createdBy: actor.uid,
-        deleted: false,
-        clientCreatedAt: new Date().toISOString(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-  }
-  appendAudit(batch, actor, 'update', 'siteTransfers', transfer.id, transfer, { ...transfer, status, confirmedDate });
+  // Item 13: disputed transfers emit sm_trret_${id} returning stock to sender!
+  const oldEff = effectsOf(
+    { kind: 'siteTransfer', rec: transfer },
+    { fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  const nextEff = effectsOf(
+    { kind: 'siteTransfer', rec: nextTransfer },
+    { fyStartMonth, actorUid: actor.uid, nowIso }
+  );
+  await applyEffectsToBatch(batch, diffEffects(nextEff, oldEff), actor.uid, `Transfer ${status}`);
+  appendAudit(batch, actor, 'update', 'siteTransfers', transfer.id, transfer, nextTransfer);
   await batch.commit();
 }
 
@@ -2544,29 +1838,62 @@ export async function saveDispatchTrip(
   await batch.commit();
 }
 
-export async function commitProcurementImport(
+async function commitImportWithEffects<T extends { id: string }>(
+  collectionName: string,
   actor: UserProfile,
   batchMeta: ImportBatch,
-  rows: Procurement[]
+  rows: T[],
+  toPosting: (rec: T) => Parameters<typeof effectsOf>[0],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
 ): Promise<{ importedCount: number; skippedExistingCount: number }> {
   const firestore = requireDb();
-  const existingSnap = await getDocs(
-    query(collection(firestore, 'procurements'), where('importMeta.fileName', '==', batchMeta.fileName))
-  );
+  const fyStartMonth = opts?.fyStartMonth ?? 4;
+  const nowIso = new Date().toISOString();
+
   const existingIds = new Set<string>();
+  const existingSnap = await getDocs(
+    query(collection(firestore, collectionName), where('importMeta.fileName', '==', batchMeta.fileName))
+  );
   existingSnap.forEach((d) => existingIds.add(d.id));
-  const toWrite = rows.filter((r) => !existingIds.has(r.id));
-  const skippedExistingCount = rows.length - toWrite.length;
+
+  const toWrite: T[] = [];
+  let skippedExistingCount = 0;
+  for (const r of rows) {
+    const legacyId = opts?.legacyIdsByNewId?.[r.id];
+    if (existingIds.has(r.id) || (legacyId && existingIds.has(legacyId))) {
+      skippedExistingCount++;
+      continue;
+    }
+    // Also check direct doc ID so renamed files cannot duplicate already-imported rows (Item 9!)
+    const snap = await getDoc(doc(firestore, collectionName, r.id));
+    if (snap.exists()) {
+      skippedExistingCount++;
+      continue;
+    }
+    if (legacyId) {
+      const legacySnap = await getDoc(doc(firestore, collectionName, legacyId));
+      if (legacySnap.exists()) {
+        skippedExistingCount++;
+        continue;
+      }
+    }
+    toWrite.push(r);
+  }
 
   let importedCount = 0;
-  for (let i = 0; i < toWrite.length; i += 150) {
+  // Safe chunk size: max ~6 writes per row = ~270 ops, well under Firestore 500-op hard limit
+  const chunkSize = 45;
+  for (let i = 0; i < toWrite.length; i += chunkSize) {
     const batch = writeBatch(firestore);
-    for (const r of toWrite.slice(i, i + 150)) {
-      batch.set(doc(firestore, 'procurements', r.id), cleanUndefined({ ...r, updatedAt: serverTimestamp() }));
+    for (const r of toWrite.slice(i, i + chunkSize)) {
+      batch.set(doc(firestore, collectionName, r.id), cleanUndefined({ ...r, updatedAt: serverTimestamp() }));
+      const eff = effectsOf(toPosting(r), { fyStartMonth, actorUid: actor.uid, nowIso });
+      await applyEffectsToBatch(batch, eff, actor.uid, 'Imported row', true);
       importedCount++;
     }
     await batch.commit();
   }
+
   const finalBatch = writeBatch(firestore);
   finalBatch.set(
     doc(firestore, 'importBatches', batchMeta.id),
@@ -2579,6 +1906,18 @@ export async function commitProcurementImport(
   appendAudit(finalBatch, actor, 'import', 'importBatches', batchMeta.id, null, { importedCount, skippedExistingCount });
   await finalBatch.commit();
   return { importedCount, skippedExistingCount };
+}
+
+export async function commitProcurementImport(
+  actor: UserProfile,
+  batchMeta: ImportBatch,
+  rows: Procurement[],
+  opts?: { fyStartMonth?: number; legacyIdsByNewId?: Record<string, string> }
+): Promise<{ importedCount: number; skippedExistingCount: number }> {
+  return commitImportWithEffects('procurements', actor, batchMeta, rows, (rec) => ({
+    kind: 'procurement',
+    rec,
+  }), opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -2619,50 +1958,11 @@ export async function saveRentDue(actor: UserProfile, settings: CompanySettings,
   }
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, 'rentDues', due.id), cleanUndefined({ ...due, deleted: false, updatedAt: serverTimestamp() }));
-  const plId = `pl_rent_${due.id}`;
-  batch.set(
-    doc(firestore, 'partyLedger', plId),
-    cleanUndefined({
-      id: plId,
-      date: due.dueDate,
-      fy: getFY(due.dueDate, settings.fyStartMonth),
-      partyId: due.landlordPartyId,
-      projectId: due.projectId,
-      direction: 'earned_or_billed',
-      amountPaise: due.duePaise,
-      sourceType: 'rent_due',
-      sourceId: due.id,
-      note: `Rent (${due.periodLabel}): ${label}`,
-      createdBy: actor.uid,
-      deleted: false,
-      clientCreatedAt: due.clientCreatedAt,
-      updatedAt: serverTimestamp(),
-    })
+  const eff = effectsOf(
+    { kind: 'rentDue', rec: due, label },
+    { fyStartMonth: settings.fyStartMonth, actorUid: actor.uid, nowIso: new Date().toISOString() }
   );
-  batch.set(
-    doc(firestore, 'summaryBalances', `party_${due.landlordPartyId}`),
-    {
-      id: `party_${due.landlordPartyId}`,
-      entityType: 'party',
-      entityId: due.landlordPartyId,
-      balancePaise: increment(due.duePaise),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
-  batch.set(
-    doc(firestore, 'summaryDaily', `${due.projectId}_${due.dueDate}`),
-    {
-      id: `${due.projectId}_${due.dueDate}`,
-      projectId: due.projectId,
-      date: due.dueDate,
-      fy: getFY(due.dueDate, settings.fyStartMonth),
-      overheadPaise: increment(due.duePaise),
-      entryCount: increment(1),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await applyEffectsToBatch(batch, eff, actor.uid, 'Rent due saved', true);
   appendAudit(batch, actor, 'create', 'rentDues', due.id, null, due);
   await batch.commit();
 }
@@ -2787,7 +2087,8 @@ export async function restoreSoftDeletedDoc(
   actor: UserProfile,
   colKey: TrashCollectionKey,
   docId: string,
-  reason = 'Restored from Trash / Undo'
+  reason = 'Restored from Trash / Undo',
+  settings?: CompanySettings
 ): Promise<void> {
   const firestore = requireDb();
   const ref = doc(firestore, colKey, docId);
@@ -2799,215 +2100,34 @@ export async function restoreSoftDeletedDoc(
   const batch = writeBatch(firestore);
   batch.set(ref, { deleted: false, deletedReason: '', updatedAt: serverTimestamp() }, { merge: true });
 
-  if (colKey === 'cashEntries') {
-    const ce = data as unknown as CashEntry;
-    const inflow = isCashInflow(ce.entryType);
-    const applyDelta = inflow ? ce.amountPaise : -ce.amountPaise;
-    batch.set(
-      doc(firestore, 'summaryBalances', `holder_${ce.holderId}`),
-      {
-        id: `holder_${ce.holderId}`,
-        entityType: 'holder',
-        entityId: ce.holderId,
-        balancePaise: increment(applyDelta),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    if (ce.projectId && ce.costBucket !== 'misc_demand') {
-      const dayId = `${ce.projectId}_${ce.date}`;
-      const dailyPatch: Record<string, unknown> = {
-        id: dayId,
-        projectId: ce.projectId,
-        date: ce.date,
-        fy: ce.fy,
-        cashSpentPaise: increment(inflow ? 0 : ce.amountPaise),
-        cashTopupPaise: increment(inflow ? ce.amountPaise : 0),
-        entryCount: increment(1),
-        updatedAt: serverTimestamp(),
-      };
-      if (!inflow && ce.costBucket !== 'transfer') {
-        dailyPatch[`${ce.costBucket}Paise`] = increment(ce.amountPaise);
-      }
-      batch.set(doc(firestore, 'summaryDaily', dayId), dailyPatch, { merge: true });
-    }
-    if (ce.entryType === 'handover_out' && ce.counterpartHolderId) {
-      batch.set(
-        doc(firestore, 'cashEntries', `${ce.id}_in`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `holder_${ce.counterpartHolderId}`),
-        {
-          id: `holder_${ce.counterpartHolderId}`,
-          entityType: 'holder',
-          entityId: ce.counterpartHolderId,
-          balancePaise: increment(ce.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-    if (ce.partyId && !ce.linkedRef && !inflow) {
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_${ce.id}`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${ce.partyId}`),
-        {
-          id: `party_${ce.partyId}`,
-          entityType: 'party',
-          entityId: ce.partyId,
-          balancePaise: increment(-ce.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  } else if (colKey === 'fuelPurchases') {
-    const fp = data as unknown as FuelPurchase;
-    batch.set(
-      doc(firestore, 'summaryBalances', `tank_${fp.projectId}`),
-      {
-        id: `tank_${fp.projectId}`,
-        entityType: 'tank',
-        entityId: fp.projectId,
-        balancePaise: increment(fp.qtyMl),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    if (fp.paymentType === 'credit' && fp.pumpPartyId) {
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_fp_${fp.id}`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${fp.pumpPartyId}`),
-        {
-          id: `party_${fp.pumpPartyId}`,
-          entityType: 'party',
-          entityId: fp.pumpPartyId,
-          balancePaise: increment(fp.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } else if (fp.paidFromHolderId) {
-      batch.set(
-        doc(firestore, 'cashEntries', `ce_fp_${fp.id}`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `holder_${fp.paidFromHolderId}`),
-        {
-          id: `holder_${fp.paidFromHolderId}`,
-          entityType: 'holder',
-          entityId: fp.paidFromHolderId,
-          balancePaise: increment(-fp.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-    batch.set(
-      doc(firestore, 'summaryDaily', `${fp.projectId}_${fp.date}`),
-      {
-        id: `${fp.projectId}_${fp.date}`,
-        projectId: fp.projectId,
-        date: fp.date,
-        fy: fp.fy,
-        dieselPaise: increment(fp.amountPaise),
-        entryCount: increment(1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } else if (colKey === 'machineLogs') {
-    const ml = data as unknown as MachineLog;
-    if (ml.dieselMl > 0) {
-      batch.set(
-        doc(firestore, 'summaryBalances', `tank_${ml.projectId}`),
-        {
-          id: `tank_${ml.projectId}`,
-          entityType: 'tank',
-          entityId: ml.projectId,
-          balancePaise: increment(-ml.dieselMl),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-    if (ml.ownerPartyId && ml.hireAmountPaise) {
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_ml_${ml.id}`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${ml.ownerPartyId}`),
-        {
-          id: `party_${ml.ownerPartyId}`,
-          entityType: 'party',
-          entityId: ml.ownerPartyId,
-          balancePaise: increment(ml.hireAmountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryDaily', `${ml.projectId}_${ml.date}`),
-        {
-          id: `${ml.projectId}_${ml.date}`,
-          projectId: ml.projectId,
-          date: ml.date,
-          fy: ml.fy,
-          machinePaise: increment(ml.hireAmountPaise),
-          entryCount: increment(1),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  } else if (colKey === 'subcontractEntries') {
-    const se = data as unknown as SubcontractEntry;
-    if (se.entryType === 'measurement' && se.amountPaise && se.amountPaise > 0) {
-      batch.set(
-        doc(firestore, 'partyLedger', `pl_sc_${se.id}`),
-        { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryBalances', `party_${se.partyId}`),
-        {
-          id: `party_${se.partyId}`,
-          entityType: 'party',
-          entityId: se.partyId,
-          balancePaise: increment(se.amountPaise),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      batch.set(
-        doc(firestore, 'summaryDaily', `${se.projectId}_${se.date}`),
-        {
-          id: `${se.projectId}_${se.date}`,
-          projectId: se.projectId,
-          date: se.date,
-          fy: se.fy,
-          subcontractPaise: increment(se.amountPaise),
-          entryCount: increment(1),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-  }
+  const restored = { ...data, id: docId, deleted: false };
+  const fyStartMonth = settings?.fyStartMonth ?? 4;
+  const nowIso = new Date().toISOString();
+  const legacyHandoverPairId =
+    colKey === 'cashEntries'
+      ? await resolveExistingHandoverPairId(restored as unknown as CashEntry)
+      : undefined;
+
+  const postingInput =
+    colKey === 'cashEntries'
+      ? ({ kind: 'cashEntry', rec: restored as unknown as CashEntry } as const)
+      : colKey === 'partyLedger'
+        ? ({ kind: 'partyLedger', rec: restored as unknown as PartyLedgerEntry } as const)
+        : colKey === 'subcontractEntries'
+          ? ({ kind: 'subcontractEntry', rec: restored as unknown as SubcontractEntry } as const)
+          : colKey === 'machineLogs'
+            ? ({ kind: 'machineLog', rec: restored as unknown as MachineLog } as const)
+            : colKey === 'fuelPurchases'
+              ? ({ kind: 'fuelPurchase', rec: restored as unknown as FuelPurchase } as const)
+              : ({ kind: 'procurement', rec: restored as unknown as Procurement } as const);
+
+  const eff = effectsOf(postingInput, {
+    fyStartMonth,
+    actorUid: actor.uid,
+    nowIso,
+    legacyHandoverPairId,
+  });
+  await applyEffectsToBatch(batch, eff, actor.uid, '');
 
   appendAudit(batch, actor, 'restore', colKey, docId, { deleted: true }, { deleted: false }, reason);
   await batch.commit();
@@ -3201,6 +2321,8 @@ export async function purgeProjectData(
   const firestore = requireDb();
   let deletedCount = 0;
   const breakdown: Record<string, number> = {};
+  const affectedParties = new Set<string>();
+  const affectedHolders = new Set<string>();
 
   const deleteRefsInChunks = async (refs: Array<ReturnType<typeof doc>>) => {
     for (let i = 0; i < refs.length; i += 400) {
@@ -3218,6 +2340,19 @@ export async function purgeProjectData(
       query(collection(firestore, colName), where('projectId', '==', project.id))
     );
     if (!snap.empty) {
+      // Track parties/holders impacted so Item 8 recomputes their exact remaining balances
+      if (colName === 'cashEntries') {
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          if (typeof data.holderId === 'string' && data.holderId) affectedHolders.add(data.holderId);
+          if (typeof data.partyId === 'string' && data.partyId) affectedParties.add(data.partyId);
+        });
+      } else if (colName === 'partyLedger') {
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          if (typeof data.partyId === 'string' && data.partyId) affectedParties.add(data.partyId);
+        });
+      }
       await deleteRefsInChunks(snap.docs.map((d) => d.ref));
       breakdown[colName] = snap.size;
     }
@@ -3246,6 +2381,63 @@ export async function purgeProjectData(
     breakdown.summaryBalances = 1;
   }
 
+  // Item 8: Recompute summaryBalances for every affected party & cash holder from remaining records!
+  if (affectedParties.size > 0 || affectedHolders.size > 0) {
+    onProgress?.('Recomputing party & holder balances...');
+    const balBatch = writeBatch(firestore);
+    for (const partyId of affectedParties) {
+      const [pSnap, plSnap] = await Promise.all([
+        getDoc(doc(firestore, 'parties', partyId)),
+        getDocs(query(collection(firestore, 'partyLedger'), where('partyId', '==', partyId))),
+      ]);
+      const pData = pSnap.exists() ? (pSnap.data() as Party) : null;
+      const activePl = plSnap.docs
+        .map((d) => d.data() as PartyLedgerEntry)
+        .filter((l) => !l.deleted);
+      const hasOpenDoc = activePl.some((l) => l.sourceType === 'opening');
+      let bal = !hasOpenDoc && pData && !pData.deleted ? pData.openingBalancePaise || 0 : 0;
+      for (const l of activePl) {
+        bal += l.direction === 'earned_or_billed' ? l.amountPaise : -l.amountPaise;
+      }
+      balBatch.set(
+        doc(firestore, 'summaryBalances', `party_${partyId}`),
+        {
+          id: `party_${partyId}`,
+          entityType: 'party',
+          entityId: partyId,
+          balancePaise: bal,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    for (const holderId of affectedHolders) {
+      const [hSnap, ceSnap] = await Promise.all([
+        getDoc(doc(firestore, 'cashHolders', holderId)),
+        getDocs(query(collection(firestore, 'cashEntries'), where('holderId', '==', holderId))),
+      ]);
+      const hData = hSnap.exists() ? (hSnap.data() as CashHolder) : null;
+      let bal = hData && !hData.deleted ? hData.openingPaise || 0 : 0;
+      for (const d of ceSnap.docs) {
+        const ce = d.data() as CashEntry;
+        if (ce.deleted) continue;
+        bal += isCashInflow(ce.entryType) ? ce.amountPaise : -ce.amountPaise;
+      }
+      balBatch.set(
+        doc(firestore, 'summaryBalances', `holder_${holderId}`),
+        {
+          id: `holder_${holderId}`,
+          entityType: 'holder',
+          entityId: holderId,
+          balancePaise: bal,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    await balBatch.commit();
+  }
+
   // Delete project doc itself + write immutable audit log entry
   onProgress?.('Removing project & writing audit log...');
   const finalBatch = writeBatch(firestore);
@@ -3257,7 +2449,13 @@ export async function purgeProjectData(
     'projects',
     project.id,
     { name: project.name, code: project.code },
-    { purged: true, deletedCount: deletedCount + 1, breakdown },
+    {
+      purged: true,
+      deletedCount: deletedCount + 1,
+      breakdown,
+      recomputedParties: affectedParties.size,
+      recomputedHolders: affectedHolders.size,
+    },
     `Owner permanently purged all data for project ${project.name} (${project.code})`
   );
   await finalBatch.commit();
