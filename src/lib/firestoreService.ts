@@ -3162,4 +3162,108 @@ export async function shiftStaffDeployment(
   await batch.commit();
 }
 
+// =========================================================================
+// OWNER-ONLY: Permanently Delete All Data Belonging to One Project
+// Keeps users, settings, auditLogs, and all other projects untouched!
+// =========================================================================
+
+const PROJECT_SCOPED_COLLECTIONS = [
+  'cashEntries',
+  'partyLedger',
+  'subcontracts',
+  'subcontractEntries',
+  'attendance',
+  'fuelPurchases',
+  'machineLogs',
+  'procurements',
+  'stockMovements',
+  'hmpLogs',
+  'dispatchTrips',
+  'boqItems',
+  'dprEntries',
+  'extraClaims',
+  'raBills',
+  'rentContracts',
+  'rentDues',
+  'alerts',
+  'summaryDaily',
+] as const;
+
+export async function purgeProjectData(
+  actor: UserProfile,
+  project: Project,
+  onProgress?: (msg: string) => void
+): Promise<{ deletedCount: number; breakdown: Record<string, number> }> {
+  if (actor.role !== 'owner') {
+    throw new Error('Only the Owner can permanently delete project data.');
+  }
+  const firestore = requireDb();
+  let deletedCount = 0;
+  const breakdown: Record<string, number> = {};
+
+  const deleteRefsInChunks = async (refs: Array<ReturnType<typeof doc>>) => {
+    for (let i = 0; i < refs.length; i += 400) {
+      const slice = refs.slice(i, i + 400);
+      const batch = writeBatch(firestore);
+      slice.forEach((r) => batch.delete(r));
+      await batch.commit();
+      deletedCount += slice.length;
+    }
+  };
+
+  for (const colName of PROJECT_SCOPED_COLLECTIONS) {
+    onProgress?.(`Deleting ${colName}...`);
+    const snap = await getDocs(
+      query(collection(firestore, colName), where('projectId', '==', project.id))
+    );
+    if (!snap.empty) {
+      await deleteRefsInChunks(snap.docs.map((d) => d.ref));
+      breakdown[colName] = snap.size;
+    }
+  }
+
+  // Delete siteTransfers where project is sender OR receiver
+  onProgress?.('Deleting siteTransfers...');
+  const [trFrom, trTo] = await Promise.all([
+    getDocs(query(collection(firestore, 'siteTransfers'), where('fromProjectId', '==', project.id))),
+    getDocs(query(collection(firestore, 'siteTransfers'), where('toProjectId', '==', project.id))),
+  ]);
+  const trMap = new Map<string, ReturnType<typeof doc>>();
+  trFrom.docs.forEach((d) => trMap.set(d.id, d.ref));
+  trTo.docs.forEach((d) => trMap.set(d.id, d.ref));
+  if (trMap.size > 0) {
+    await deleteRefsInChunks(Array.from(trMap.values()));
+    breakdown.siteTransfers = trMap.size;
+  }
+
+  // Delete project's diesel tank summary balance
+  onProgress?.('Cleaning project tank balance...');
+  const tankRef = doc(firestore, 'summaryBalances', `tank_${project.id}`);
+  const tankSnap = await getDoc(tankRef);
+  if (tankSnap.exists()) {
+    await deleteRefsInChunks([tankRef]);
+    breakdown.summaryBalances = 1;
+  }
+
+  // Delete project doc itself + write immutable audit log entry
+  onProgress?.('Removing project & writing audit log...');
+  const finalBatch = writeBatch(firestore);
+  finalBatch.delete(doc(firestore, 'projects', project.id));
+  appendAudit(
+    finalBatch,
+    actor,
+    'delete',
+    'projects',
+    project.id,
+    { name: project.name, code: project.code },
+    { purged: true, deletedCount: deletedCount + 1, breakdown },
+    `Owner permanently purged all data for project ${project.name} (${project.code})`
+  );
+  await finalBatch.commit();
+  deletedCount += 1;
+  breakdown.projects = 1;
+
+  return { deletedCount, breakdown };
+}
+
 export type { Project, Party, Material, Asset, CashHolder, AliasEntry, SummaryDaily, SummaryBalance };

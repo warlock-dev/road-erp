@@ -104,16 +104,16 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
   const projectCards = useMemo(() => {
     return projects.map((proj) => {
       const directCashMat = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'material')
+        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'material')
         .reduce((s, x) => s + x.amountPaise, 0);
       const directCashDiesel = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'diesel')
+        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'diesel')
         .reduce((s, x) => s + x.amountPaise, 0);
       const directCashMachine = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'machine')
+        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'machine')
         .reduce((s, x) => s + x.amountPaise, 0);
       const directCashLabour = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && !isCashInflow(x.entryType) && !x.linkedRef && x.costBucket === 'labour')
+        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'labour')
         .reduce((s, x) => s + x.amountPaise, 0);
       const matCost = procurements
         .filter((x) => !x.deleted && x.projectId === proj.id)

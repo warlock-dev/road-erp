@@ -1280,19 +1280,39 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
       await assertFails(deleteDoc(doc(ownerDb, 'auditLogs', 'log-1')));
     });
 
-    it('denies hard deletes on cashEntries, partyLedger, parties, and projects even for owner', async () => {
+    it('allows active owner to hard-delete project data collections while keeping non-owners and protected collections blocked', async () => {
       await seedBaseState();
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         const db = ctx.firestore();
         await setDoc(doc(db, 'cashEntries', 'ce-1'), makeCashEntry('ce-1', OWNER_UID));
         await setDoc(doc(db, 'partyLedger', 'pl-1'), makePartyLedger('pl-1', OWNER_UID));
+        await setDoc(doc(db, 'auditLogs', 'log-del-test'), {
+          id: 'log-del-test',
+          byUid: OWNER_UID,
+          action: 'test',
+          at: NOW_ISO,
+        });
       });
 
       const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
-      await assertFails(deleteDoc(doc(ownerDb, 'cashEntries', 'ce-1')));
-      await assertFails(deleteDoc(doc(ownerDb, 'partyLedger', 'pl-1')));
+      const accountantDb = testEnv.authenticatedContext(ACCOUNTANT_UID).firestore();
+      const munshiDb = testEnv.authenticatedContext(MUNSHI_UID).firestore();
+
+      // Non-owners cannot hard-delete project data
+      await assertFails(deleteDoc(doc(accountantDb, 'cashEntries', 'ce-1')));
+      await assertFails(deleteDoc(doc(munshiDb, 'cashEntries', 'ce-1')));
+
+      // Active owner can hard-delete project data collections
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'cashEntries', 'ce-1')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'partyLedger', 'pl-1')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'projects', 'proj-assigned')));
+
+      // Protected collections remain undeletable even for active owner
       await assertFails(deleteDoc(doc(ownerDb, 'parties', 'party-1')));
-      await assertFails(deleteDoc(doc(ownerDb, 'projects', 'proj-assigned')));
+      await assertFails(deleteDoc(doc(ownerDb, 'auditLogs', 'log-del-test')));
+      await assertFails(deleteDoc(doc(ownerDb, 'users', ACCOUNTANT_UID)));
+      await assertFails(deleteDoc(doc(ownerDb, 'settings', 'company')));
+      await assertFails(deleteDoc(doc(ownerDb, 'settings', 'bootstrap')));
     });
 
     it('keeps plant/store read-only on masters and allows batch increment() on summaries', async () => {
@@ -1492,8 +1512,8 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
         ),
       );
 
-      // Hard delete denied even for owner
-      await assertFails(deleteDoc(doc(ownerDb, 'subcontracts', 'sc-assigned')));
+      // Hard delete allowed for active owner only
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'subcontracts', 'sc-assigned')));
     });
 
     it('enforces munshi project scope, period locks, and immutability on subcontractEntries', async () => {
@@ -1600,7 +1620,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'subcontractEntries', 'sce-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'subcontractEntries', 'sce-open')));
     });
 
     it('validates dayUnits, status consistency, period locks, and scoping on attendance', async () => {
@@ -1704,8 +1724,8 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
         }),
       );
 
-      // Hard delete denied
-      await assertFails(deleteDoc(doc(ownerDb, 'attendance', 'att-ok')));
+      // Hard delete allowed for active owner only
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'attendance', 'att-ok')));
     });
 
     it('restricts paymentRuns to owner/accountant with paymentDate period lock', async () => {
@@ -1780,7 +1800,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'paymentRuns', 'pr-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'paymentRuns', 'pr-open')));
 
       // Validation: fromDate > toDate & bad line rejected
       await assertFails(
@@ -2037,7 +2057,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'fuelPurchases', 'fp-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'fuelPurchases', 'fp-open')));
     });
 
     it('enforces role scoping, period locks, runningMinutes <= 2880, non-negative dieselMl & Fiori bounds on machineLogs', async () => {
@@ -2192,7 +2212,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'machineLogs', 'ml-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'machineLogs', 'ml-open')));
     });
 
     it('supports store/plant offline writeBatch() on partyLedger, cashEntries, summaries & alerts', async () => {
@@ -2542,7 +2562,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'procurements', 'proc-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'procurements', 'proc-open')));
     });
 
     it('enforces ledger immutability, signed adjust, period locks & scoping on stockMovements', async () => {
@@ -2622,7 +2642,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'stockMovements', 'sm-hmp')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'stockMovements', 'sm-hmp')));
     });
 
     it('enforces dual-project scoping, immutability & no hard delete on siteTransfers', async () => {
@@ -2695,7 +2715,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'siteTransfers', 'st-in')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'siteTransfers', 'st-in')));
     });
 
     it('denies munshi write on hmpLogs, allows plant/store, enforces period lock & bounds', async () => {
@@ -2763,7 +2783,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           makeHmpLog('hmp-bad-mix', PLANT_UID, { mixType: 'DBM' }),
         ),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'hmpLogs', 'hmp-p')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'hmpLogs', 'hmp-p')));
     });
 
     it('enforces role/project scoping, period lock & no hard delete on dispatchTrips', async () => {
@@ -2816,7 +2836,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'dispatchTrips', 'dt-p')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'dispatchTrips', 'dt-p')));
     });
 
     it('supports procurement partyLedger sourceType and store material cashEntries', async () => {
@@ -3002,7 +3022,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'boqItems', 'boq-1')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'boqItems', 'boq-1')));
     });
 
     it('enforces role/project scoping, period lock & validation on dprEntries', async () => {
@@ -3110,7 +3130,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'dprEntries', 'dpr-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'dprEntries', 'dpr-open')));
     });
 
     it('restricts rentContracts read to owner/accountant/scoped munshi and writes to owner/accountant', async () => {
@@ -3179,7 +3199,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'rentContracts', 'rc-assigned')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'rentContracts', 'rc-assigned')));
     });
 
     it('restricts rentDues and rent_due partyLedger strictly to owner/accountant with period lock', async () => {
@@ -3248,7 +3268,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'rentDues', 'rd-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'rentDues', 'rd-open')));
 
       // partyLedger.sourceType == 'rent_due': allowed for owner/accountant, denied for munshi/store
       await assertSucceeds(
@@ -3363,7 +3383,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           updatedAt: NOW_ISO,
         }),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'raBills', 'ra-open')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'raBills', 'ra-open')));
     });
   });
 
@@ -3739,7 +3759,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           makeCashClose('cc-overflow', OWNER_UID, { variancePaise: 1000000000001 }),
         ),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'cashCloses', 'cc-own')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'cashCloses', 'cc-own')));
     });
 
     it('enforces project scoping, status enum, period lock, and soft-delete only on extraClaims', async () => {
@@ -3830,7 +3850,7 @@ describe('Road Construction ERP — Firestore Security Rules', () => {
           makeExtraClaim('ec-locked-o', OWNER_UID, { date: '2025-03-31' }),
         ),
       );
-      await assertFails(deleteDoc(doc(ownerDb, 'extraClaims', 'ec-1')));
+      await assertSucceeds(deleteDoc(doc(ownerDb, 'extraClaims', 'ec-1')));
     });
   });
 });

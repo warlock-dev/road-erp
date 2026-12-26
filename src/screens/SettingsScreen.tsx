@@ -25,6 +25,7 @@ import {
 import {
   fetchAllDataForBackup,
   fetchDeletedDocs,
+  purgeProjectData,
   resolveAlert,
   restoreSoftDeletedDoc,
   saveCompanySettings,
@@ -69,6 +70,10 @@ export function SettingsScreen() {
   const [trashCol, setTrashCol] = useState<TrashCollectionKey>('cashEntries');
   const [trashItems, setTrashItems] = useState<Array<Record<string, unknown> & { id: string }>>([]);
   const [trashLoading, setTrashLoading] = useState(false);
+  const [purgeProjId, setPurgeProjId] = useState('');
+  const [purgeConfirm, setPurgeConfirm] = useState('');
+  const [purging, setPurging] = useState(false);
+  const [purgeProgress, setPurgeProgress] = useState('');
 
   const loadTrash = async (col: TrashCollectionKey) => {
     setTrashLoading(true);
@@ -381,7 +386,92 @@ export function SettingsScreen() {
 
       {/* OWNER-ONLY DELETED / TRASH RESTORE (#17) */}
       {tab === 'trash' && isOwner && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Permanently Delete All Data for a Project */}
+          <div className="card space-y-3 border-rose-300 bg-rose-50/50">
+            <div>
+              <h2 className="text-sm font-bold text-rose-900">
+                Delete All Data for a Project (Permanent)
+              </h2>
+              <p className="mt-0.5 text-xs text-rose-800/80">
+                Removes that project and <b>every</b> linked record (cashbook, ledger, subcontracts, attendance, diesel, machine logs, procurement, stock, transfers, HMP, dispatch, BOQ, DPR, extra claims, RA bills, rent &amp; alerts). Keeps your login, other projects, shared masters, and the immutable audit log untouched.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <select
+                value={purgeProjId}
+                onChange={(e) => {
+                  setPurgeProjId(e.target.value);
+                  setPurgeConfirm('');
+                }}
+                className="input-field bg-white text-xs"
+              >
+                <option value="">Select Project to wipe...</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.code})
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={purgeConfirm}
+                onChange={(e) => setPurgeConfirm(e.target.value)}
+                disabled={!purgeProjId || purging}
+                placeholder={
+                  purgeProjId
+                    ? `Type "${projects.find((p) => p.id === purgeProjId)?.code || 'DELETE'}" to confirm`
+                    : 'Select a project first'
+                }
+                className="input-field bg-white text-xs"
+              />
+              <button
+                type="button"
+                disabled={
+                  purging ||
+                  !purgeProjId ||
+                  (() => {
+                    const target = projects.find((p) => p.id === purgeProjId);
+                    if (!target) return true;
+                    const typed = purgeConfirm.trim().toLowerCase();
+                    return typed !== target.code.toLowerCase() && typed !== target.name.toLowerCase();
+                  })()
+                }
+                onClick={async () => {
+                  const target = projects.find((p) => p.id === purgeProjId);
+                  if (!profile || !target) return;
+                  if (
+                    !window.confirm(
+                      `PERMANENTLY DELETE all data for "${target.name}" (${target.code})? Download a Backup first — this cannot be undone.`
+                    )
+                  ) {
+                    return;
+                  }
+                  setPurging(true);
+                  setPurgeProgress('Starting project wipe...');
+                  try {
+                    const res = await purgeProjectData(profile, target, setPurgeProgress);
+                    setPurgeProjId('');
+                    setPurgeConfirm('');
+                    flash(`Permanently deleted ${res.deletedCount} records for "${target.name}".`);
+                  } catch (e) {
+                    window.alert(e instanceof Error ? e.message : 'Project delete failed');
+                  } finally {
+                    setPurging(false);
+                    setPurgeProgress('');
+                  }
+                }}
+                className="btn-danger !text-xs"
+              >
+                <Trash2 className="h-4 w-4" />
+                {purging ? 'Deleting...' : 'Delete All Project Data'}
+              </button>
+            </div>
+            {purgeProgress && (
+              <p className="text-xs font-semibold text-rose-700">{purgeProgress}</p>
+            )}
+          </div>
+
           <div className="card flex flex-wrap items-center gap-2 p-3">
             <select
               value={trashCol}

@@ -36,7 +36,7 @@ rules_version = '2';
 //   - updatedAt: timestamp | ISO string (required)
 //   - updatedBy: string (required, == request.auth.uid)
 //
-// Master Collections (soft-delete only; no hard delete):
+// Master Collections (soft-delete only; owner-only hard delete on projects only):
 //   projects/{id}, parties/{id}, materials/{id},
 //   assets/{id}, cashHolders/{id}, aliases/{id}
 //   - id: string (required, immutable, == doc id)
@@ -114,7 +114,7 @@ rules_version = '2';
 // Collections: summaryDaily/{id}, summaryBalances/{id}
 //   - Denormalized aggregate documents updated via writeBatch + increment().
 //   - Readable by all active authenticated users.
-//   - Writable (create/update) by active owner/accountant/munshi; no hard delete.
+//   - Writable (create/update) by active owner/accountant/munshi; hard delete is active-owner only.
 //   * NOTE: Do NOT include misc_demand totals inside shared summaryDaily docs;
 //     store sensitive misc_demand aggregates separately if needed.
 //
@@ -1801,7 +1801,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 3. Master Collections (soft-delete only; owner & accountant write)
+    // 3. Master Collections (soft-delete only except owner-only hard delete on projects; owner & accountant write)
     match /projects/{docId} {
       allow read: if isActiveUser();
       allow create: if (isActiveOwner() || isActiveAccountant()) &&
@@ -1810,7 +1810,8 @@ service cloud.firestore {
       allow update: if (isActiveOwner() || isActiveAccountant()) &&
         isValidMaster(request.resource.data, docId) &&
         areImmutableFieldsUnchanged(['id', 'createdAt', 'createdBy']);
-      allow delete: if false;
+      // Hard delete allowed strictly for active owner ("Delete All Data for a Project").
+      allow delete: if isActiveOwner();
     }
 
     match /parties/{docId} {
@@ -1914,7 +1915,7 @@ service cloud.firestore {
            isMunshiAllowedEntryType(request.resource.data.entryType))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 5. partyLedger/{ledgerId} — Period lock & munshi project scoping
@@ -1964,7 +1965,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 6. alerts/{alertId}
@@ -1985,7 +1986,7 @@ service cloud.firestore {
          request.resource.data.resolvedBy == null ||
          request.resource.data.resolvedBy == request.auth.uid);
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 7. auditLogs/{logId} — Strictly append-only
@@ -2018,14 +2019,14 @@ service cloud.firestore {
       allow read: if isActiveUser();
       allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
         isValidSummaryDoc(request.resource.data, docId);
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     match /summaryBalances/{docId} {
       allow read: if isActiveUser();
       allow create, update: if (isActiveOwner() || isActiveAccountant() || isActiveMunshi() || isActiveStore() || isActivePlant()) &&
         isValidSummaryDoc(request.resource.data, docId);
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // ---------------------------------------------------------------
@@ -2049,7 +2050,7 @@ service cloud.firestore {
         isValidSubcontract(request.resource.data, subcontractId) &&
         areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 11. subcontractEntries/{entryId} — Measurements, Material Issues & Returns
@@ -2082,7 +2083,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 12. attendance/{attendanceId} — Own staff & direct day labour
@@ -2114,7 +2115,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 13. paymentRuns/{runId} — Weekly payment run sheets (owner & accountant only)
@@ -2136,7 +2137,7 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.paymentDate))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // ---------------------------------------------------------------
@@ -2178,7 +2179,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 15. machineLogs/{logId} — Daily plant/machine/vehicle/Fiori/hire log & diesel issue
@@ -2216,7 +2217,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // ---------------------------------------------------------------
@@ -2258,7 +2259,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 17. stockMovements/{movementId} — Ledger-style stock movements (always calculated)
@@ -2296,7 +2297,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 18. siteTransfers/{transferId} — Two-step Send -> Confirm between sites/projects
@@ -2332,7 +2333,7 @@ service cloud.firestore {
             munshiOwnsProject(resource.data.toProjectId)))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 19. hmpLogs/{logId} — Hot Mix Plant daily log (NO JMF)
@@ -2355,7 +2356,7 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.date))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 20. dispatchTrips/{tripId} — Plant-out -> Site-in -> Length laid
@@ -2387,7 +2388,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // ---------------------------------------------------------------
@@ -2407,7 +2408,7 @@ service cloud.firestore {
         isValidBoqItem(request.resource.data, boqItemId) &&
         areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 22. dprEntries/{dprEntryId} — Daily Progress Report (data only, zero photos)
@@ -2439,7 +2440,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 23. rentContracts/{contractId} — Room, cement store, plant land, canteen contracts
@@ -2459,7 +2460,7 @@ service cloud.firestore {
         isValidRentContract(request.resource.data, contractId) &&
         areImmutableFieldsUnchanged(['id', 'createdBy', 'clientCreatedAt']);
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 24. rentDues/{dueId} — Monthly recurring rent dues
@@ -2481,7 +2482,7 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.dueDate))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 25. raBills/{billId} — Running Account billing (owner & accountant only)
@@ -2503,7 +2504,7 @@ service cloud.firestore {
            !isPeriodLocked(request.resource.data.billDate))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // ---------------------------------------------------------------
@@ -2539,7 +2540,7 @@ service cloud.firestore {
            munshiOwnsHolder(request.resource.data.holderId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 27. extraClaims/{claimId} — Subcontract / Client Extra & Non-BOQ verbal change claims
@@ -2573,7 +2574,7 @@ service cloud.firestore {
            munshiOwnsProject(request.resource.data.projectId))
         );
 
-      allow delete: if false;
+      allow delete: if isActiveOwner();
     }
 
     // 28. Default deny everything else
