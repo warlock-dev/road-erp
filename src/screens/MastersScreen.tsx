@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Edit3, Download, Check, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Edit3, Download } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
 import { formatINR, toPaise, fromPaise } from '../lib/money';
@@ -8,8 +8,6 @@ import {
   ASSET_TYPES,
   MATERIAL_CATEGORIES,
   PARTY_TYPES,
-  type AliasCategory,
-  type AliasEntry,
   type Asset,
   type AssetType,
   type CashHolder,
@@ -21,17 +19,15 @@ import {
 } from '../lib/schema';
 import {
   saveMasterDoc,
-  seedAliasSuggestions,
   softDeleteMasterDoc,
 } from '../lib/firestoreService';
 import { exportToExcel, normalizeVehicleCode } from '../lib/excel';
-import { PHASE0_ALIAS_SUGGESTIONS } from '../lib/auditAliases';
 import { todayISO } from '../lib/dates';
 
-type MasterTab = 'projects' | 'parties' | 'holders' | 'materials' | 'assets' | 'aliases';
+type MasterTab = 'projects' | 'parties' | 'holders' | 'materials' | 'assets';
 
 export function MastersScreen() {
-  const { profile, projects, parties, cashHolders, materials, assets, aliases } = useApp();
+  const { profile, projects, parties, cashHolders, materials, assets } = useApp();
   const { t } = useI18n();
   const [tab, setTab] = useState<MasterTab>('projects');
   const [msg, setMsg] = useState('');
@@ -79,11 +75,6 @@ export function MastersScreen() {
   const [assetOwner, setAssetOwner] = useState<'own' | 'hired'>('own');
   const [assetNorm, setAssetNorm] = useState('');
   const [assetReg, setAssetReg] = useState('');
-
-  // --- Alias state ---
-  const [aliasCat, setAliasCat] = useState<AliasCategory>('party');
-  const [aliasRaw, setAliasRaw] = useState('');
-  const [aliasCanon, setAliasCanon] = useState('');
 
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,49 +235,8 @@ export function MastersScreen() {
     }
   };
 
-  const handleSaveAlias = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!profile || !aliasRaw.trim() || !aliasCanon.trim()) return;
-    setBusy(true);
-    try {
-      const data: AliasEntry = {
-        id: newClientId('al'),
-        category: aliasCat,
-        rawText: aliasRaw.trim().toLowerCase(),
-        canonicalName: aliasCanon.trim(),
-        confirmed: true,
-        confirmedBy: profile.uid,
-        deleted: false,
-        clientCreatedAt: new Date().toISOString(),
-      };
-      await saveMasterDoc('aliases', profile, data, null);
-      setAliasRaw('');
-      setAliasCanon('');
-      flash('Alias rule confirmed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConfirmAlias = async (al: AliasEntry) => {
-    if (!profile) return;
-    await saveMasterDoc('aliases', profile, { ...al, confirmed: true, confirmedBy: profile.uid }, al);
-    flash(`Confirmed: "${al.rawText}" → "${al.canonicalName}"`);
-  };
-
-  const handleLoadPhase0Suggestions = async () => {
-    if (!profile) return;
-    setBusy(true);
-    try {
-      const added = await seedAliasSuggestions(profile, PHASE0_ALIAS_SUGGESTIONS, aliases);
-      flash(added > 0 ? `Loaded ${added} unconfirmed suggestions for your review.` : 'All Phase 0 suggestions are already loaded.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDelete = async <T extends { id: string }>(
-    col: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders' | 'aliases',
+    col: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders',
     item: T
   ) => {
     if (!profile) return;
@@ -303,7 +253,6 @@ export function MastersScreen() {
       { name: 'CashHolders', rows: cashHolders.map((h) => ({ Name: h.name, Opening_INR: fromPaise(h.openingPaise), OpeningDate: h.openingDate })) },
       { name: 'Materials', rows: materials.map((m) => ({ Name: m.name, Category: m.category, Unit: m.unit, Spec: m.spec ?? '', KgPerUnit: m.kgPerUnit ?? '' })) },
       { name: 'Assets', rows: assets.map((a) => ({ Code: a.code, Name: a.name, Type: a.type, Ownership: a.ownership, RegNo: a.regNo ?? '', FuelNorm_L_hr: a.fuelNormMlPerHr ? a.fuelNormMlPerHr / 1000 : '' })) },
-      { name: 'Aliases', rows: aliases.map((a) => ({ Category: a.category, RawSpelling: a.rawText, CanonicalName: a.canonicalName, Confirmed: a.confirmed ? 'YES' : 'NO' })) },
     ]);
   };
 
@@ -313,7 +262,6 @@ export function MastersScreen() {
     { key: 'parties', label: 'Parties & People', count: parties.length },
     { key: 'materials', label: 'Materials', count: materials.length },
     { key: 'assets', label: 'Vehicles / Machines', count: assets.length },
-    { key: 'aliases', label: 'Aliases', count: aliases.length },
   ];
 
   return (
@@ -598,82 +546,6 @@ export function MastersScreen() {
                       <Trash2 className="h-4 w-4" />
                     </button>
                   )}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ALIASES */}
-      {tab === 'aliases' && (
-        <div className="space-y-3">
-          {canEdit && (
-            <div className="card space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-slate-600">
-                  Spelling variants are <b>never</b> merged automatically. Confirm each merge below for repeatable Excel imports.
-                </div>
-                <button type="button" disabled={busy} onClick={handleLoadPhase0Suggestions} className="btn-secondary text-xs">
-                  <Sparkles className="h-3.5 w-3.5 text-orange-600" />
-                  Load Phase 0 Audit Suggestions
-                </button>
-              </div>
-              <form onSubmit={handleSaveAlias} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <select value={aliasCat} onChange={(e) => setAliasCat(e.target.value as AliasCategory)} className="input-field">
-                  <option value="party">Party / Person</option>
-                  <option value="site">Site / Village</option>
-                  <option value="asset">Vehicle / Machine</option>
-                  <option value="work_type">Work Type</option>
-                  <option value="material">Material</option>
-                </select>
-                <input value={aliasRaw} onChange={(e) => setAliasRaw(e.target.value)} required placeholder="Excel spelling (e.g. Siraj)" className="input-field" />
-                <input value={aliasCanon} onChange={(e) => setAliasCanon(e.target.value)} required placeholder="Canonical name (e.g. Seraj Mistry)" className="input-field" />
-                <button type="submit" disabled={busy} className="btn-primary">
-                  <Plus className="h-4 w-4" />
-                  Add &amp; Confirm
-                </button>
-              </form>
-            </div>
-          )}
-
-          <div className="card divide-y divide-slate-100 p-0">
-            {aliases.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-400">
-                No alias rules yet. Click &ldquo;Load Phase 0 Audit Suggestions&rdquo; above or add your own.
-              </div>
-            ) : (
-              aliases.map((a) => (
-                <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                  <div className="text-sm">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase text-slate-500">
-                      {a.category}
-                    </span>{' '}
-                    <span className="font-mono text-rose-700">&ldquo;{a.rawText}&rdquo;</span>
-                    <span className="mx-2 text-slate-400">→</span>
-                    <span className="font-semibold text-slate-900">{a.canonicalName}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {a.confirmed ? (
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                        Confirmed
-                      </span>
-                    ) : canEdit ? (
-                      <button type="button" onClick={() => handleConfirmAlias(a)} className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1 text-xs font-semibold text-white">
-                        <Check className="h-3.5 w-3.5" />
-                        Confirm Merge
-                      </button>
-                    ) : (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                        Pending
-                      </span>
-                    )}
-                    {canEdit && (
-                      <button type="button" onClick={() => handleDelete('aliases', a)} className="rounded-lg p-1 text-slate-400 hover:text-rose-600">
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
                 </div>
               ))
             )}

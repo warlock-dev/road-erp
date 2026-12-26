@@ -701,7 +701,7 @@ export function SettingsScreen() {
         <div className="card space-y-3">
           <h2 className="text-base font-bold text-slate-900">One-Click Full Backup</h2>
           <p className="text-sm text-slate-600">
-            Downloads <b>all Firestore collections</b> (Projects, Parties, Materials, Assets, Cash Holders, Aliases, Cashbook, Party Ledger, Alerts, Import History, Summaries &amp; Audit Logs) as both a <b>JSON file</b> and a <b>multi-sheet Excel (.xlsx)</b> workbook directly on your device.
+            Downloads <b>all Firestore collections</b> (Projects, Parties, Materials, Assets, Cash Holders, Cashbook, Party Ledger, Alerts, Import History, Summaries &amp; Audit Logs) as both a <b>JSON file</b> and a <b>multi-sheet Excel (.xlsx)</b> workbook directly on your device.
           </p>
           <button type="button" disabled={busy} onClick={handleBackup} className="btn-primary">
             <Download className="h-4 w-4" />

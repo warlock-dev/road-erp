@@ -7,7 +7,6 @@
 
 import { effectsOf } from './postingEngine';
 import type {
-  AliasEntry,
   AlertEntry,
   Asset,
   AttendanceRecord,
@@ -46,7 +45,6 @@ export interface TourSandboxData {
   materials: Material[];
   assets: Asset[];
   cashHolders: CashHolder[];
-  aliases: AliasEntry[];
   cashEntries: CashEntry[];
   partyLedger: PartyLedgerEntry[];
   alerts: AlertEntry[];
@@ -331,7 +329,6 @@ export function buildTourSandboxData(): TourSandboxData {
     materials,
     assets,
     cashHolders,
-    aliases: [],
     cashEntries: cashEntries.sort((a, b) => b.date.localeCompare(a.date)),
     partyLedger: partyLedger.sort((a, b) => b.date.localeCompare(a.date)),
     alerts,

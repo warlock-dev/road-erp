@@ -18,7 +18,6 @@ import { db } from './firebase';
 import {
   DEFAULT_COMPANY_SETTINGS,
   isCashInflow,
-  type AliasEntry,
   type AlertEntry,
   type Asset,
   type AttendanceRecord,
@@ -547,7 +546,7 @@ export async function saveCompanySettings(
 // ---------------------------------------------------------------------------
 
 export async function saveMasterDoc<T extends { id: string; deleted?: boolean }>(
-  collectionName: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders' | 'aliases',
+  collectionName: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders',
   actor: UserProfile,
   data: T,
   oldData: T | null,
@@ -575,7 +574,7 @@ export async function saveMasterDoc<T extends { id: string; deleted?: boolean }>
 }
 
 export async function softDeleteMasterDoc<T extends { id: string }>(
-  collectionName: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders' | 'aliases',
+  collectionName: 'projects' | 'parties' | 'materials' | 'assets' | 'cashHolders',
   actor: UserProfile,
   item: T,
   reason: string
@@ -589,41 +588,6 @@ export async function softDeleteMasterDoc<T extends { id: string }>(
   );
   appendAudit(batch, actor, 'delete', collectionName, item.id, item, { ...item, deleted: true }, reason);
   await commitBatchSafe(batch, 'Save');
-}
-
-export async function seedAliasSuggestions(
-  actor: UserProfile,
-  suggestions: Array<{ category: AliasEntry['category']; rawText: string; canonicalName: string }>,
-  existingAliases: AliasEntry[]
-): Promise<number> {
-  const firestore = requireDb();
-  const existingKeys = new Set(
-    existingAliases.filter((a) => !a.deleted).map((a) => `${a.category}:${a.rawText.toLowerCase()}`)
-  );
-  const batch = writeBatch(firestore);
-  let added = 0;
-  for (const s of suggestions) {
-    const rawText = s.rawText.trim().toLowerCase();
-    const key = `${s.category}:${rawText}`;
-    if (existingKeys.has(key)) continue;
-    const id = newClientId('al');
-    const docData: AliasEntry = {
-      id,
-      category: s.category,
-      rawText,
-      canonicalName: s.canonicalName,
-      confirmed: false,
-      deleted: false,
-      clientCreatedAt: new Date().toISOString(),
-    };
-    batch.set(doc(firestore, 'aliases', id), cleanUndefined({ ...docData, updatedAt: serverTimestamp() }));
-    added++;
-  }
-  if (added > 0) {
-    appendAudit(batch, actor, 'create', 'aliases', 'phase0_seed', null, { count: added }, 'Loaded unconfirmed Phase 0 spelling suggestions');
-    await batch.commit();
-  }
-  return added;
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,7 +1218,6 @@ export async function fetchAllDataForBackup(includeAuditLogs: boolean): Promise<
     'materials',
     'assets',
     'cashHolders',
-    'aliases',
     'cashEntries',
     'partyLedger',
     'subcontracts',
@@ -2691,4 +2654,4 @@ export async function purgeProjectData(
   return { deletedCount, breakdown };
 }
 
-export type { Project, Party, Material, Asset, CashHolder, AliasEntry, SummaryDaily, SummaryBalance };
+export type { Project, Party, Material, Asset, CashHolder, SummaryDaily, SummaryBalance };

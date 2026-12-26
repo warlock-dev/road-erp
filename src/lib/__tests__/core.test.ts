@@ -7,9 +7,7 @@ import {
   isDittoMark,
   normalizeVehicleCode,
   computeReconciliation,
-  findAliasMatch,
 } from '../excel';
-import type { AliasEntry } from '../schema';
 
 describe('money helpers (integer paise)', () => {
   it('converts strings and numbers to exact integer paise', () => {
@@ -75,7 +73,7 @@ describe('date & FY helpers', () => {
   });
 });
 
-describe('excel import, alias & idempotency helpers', () => {
+describe('excel import & idempotency helpers', () => {
   it('generates repeatable deterministic doc IDs', () => {
     const a = makeImportDocId('cashbook', 'Amrapara11_(2).xlsx', 'Cash Book', 42, '2025-03-27|500000');
     const b = makeImportDocId('cashbook', 'amrapara11_(2).xlsx', 'cash book', 42, '2025-03-27|500000');
@@ -96,31 +94,6 @@ describe('excel import, alias & idempotency helpers', () => {
     expect(isDittoMark('Diesel')).toBe(false);
     expect(normalizeVehicleCode('O963')).toBe('0963');
     expect(normalizeVehicleCode('JH04S8391')).toBe('8391');
-  });
-
-  it('matches only confirmed aliases', () => {
-    const aliases: AliasEntry[] = [
-      {
-        id: '1',
-        category: 'party',
-        rawText: 'siraj',
-        canonicalName: 'Seraj Mistry',
-        confirmed: true,
-        deleted: false,
-        clientCreatedAt: '',
-      },
-      {
-        id: '2',
-        category: 'party',
-        rawText: 'binus',
-        canonicalName: 'Binsu Tudu',
-        confirmed: false,
-        deleted: false,
-        clientCreatedAt: '',
-      },
-    ];
-    expect(findAliasMatch('Siraj', aliases, 'party')?.canonicalName).toBe('Seraj Mistry');
-    expect(findAliasMatch('binus', aliases, 'party')).toBeUndefined();
   });
 
   it('computes exact import reconciliation diff', () => {

@@ -7,7 +7,6 @@ import {
   parseWorkbookFile,
   isSubtotalOrSummaryRow,
   isDittoMark,
-  findAliasMatch,
   computeReconciliation,
   type ParsedWorkbook,
 } from '../lib/excel';
@@ -68,7 +67,7 @@ interface PreviewRow {
 }
 
 export function ImportScreen() {
-  const { profile, settings, projects, parties, cashHolders, aliases, subcontracts, assets, materials } = useApp();
+  const { profile, settings, projects, parties, cashHolders, subcontracts, assets, materials } = useApp();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [workbook, setWorkbook] = useState<ParsedWorkbook | null>(null);
   const [sheetIdx, setSheetIdx] = useState(0);
@@ -605,7 +604,7 @@ export function ImportScreen() {
     }
   };
 
-  // Build preview rows with error/flag/subtotal/ditto/alias checks
+  // Build preview rows with error/flag/subtotal/ditto checks
   const preview = useMemo(() => {
     if (!currentSheet || !workbook) return { rows: [] as PreviewRow[], sourceTotalPaise: 0, importableTotalPaise: 0, skippedCount: 0, flaggedCount: 0 };
     const rows: PreviewRow[] = [];
@@ -657,10 +656,8 @@ export function ImportScreen() {
         else if (part) lastParticular = part;
 
         const rawParty = colParty >= 0 ? String(raw[colParty] ?? '').trim() : '';
-        const aliasMatch = rawParty ? findAliasMatch(rawParty, aliases, 'party') : undefined;
-        const resolvedPartyName = aliasMatch?.canonicalName || rawParty;
-        const matchedParty = resolvedPartyName
-          ? parties.find((p) => p.name.trim().toLowerCase() === resolvedPartyName.toLowerCase())
+        const matchedParty = rawParty
+          ? parties.find((p) => p.name.trim().toLowerCase() === rawParty.toLowerCase())
           : undefined;
 
         const modeRaw = colMode >= 0 ? String(raw[colMode] ?? '').toLowerCase() : '';
@@ -696,7 +693,7 @@ export function ImportScreen() {
           raw,
           dateISO,
           particular: part || 'Imported cash row',
-          partyText: aliasMatch ? `${rawParty} → ${aliasMatch.canonicalName}` : rawParty,
+          partyText: rawParty,
           partyId: matchedParty?.id,
           amountPaise,
           isInflow,
@@ -715,9 +712,7 @@ export function ImportScreen() {
           skippedCount++;
           continue;
         }
-        const aliasMatch = findAliasMatch(rawName, aliases, 'party');
-        const resolvedName = aliasMatch?.canonicalName || rawName;
-        const matchedParty = parties.find((p) => p.name.trim().toLowerCase() === resolvedName.toLowerCase());
+        const matchedParty = parties.find((p) => p.name.trim().toLowerCase() === rawName.toLowerCase());
         const wagePaise = colWage >= 0 ? Math.max(0, toPaise(raw[colWage] as string | number)) : 0;
 
         let personDays = 0;
@@ -736,15 +731,15 @@ export function ImportScreen() {
             excelRow,
             raw,
             dateISO: dISO,
-            partyText: aliasMatch ? `${rawName} → ${resolvedName}` : resolvedName,
+            partyText: rawName,
             partyId: matchedParty?.id,
             particular: `${code} (${units / 2}d)`,
             amountPaise: earned,
-            dupId: makeImportDocId('attendance', workbook.fileName, currentSheet.name, excelRow, `${dISO}|${resolvedName}`),
+            dupId: makeImportDocId('attendance', workbook.fileName, currentSheet.name, excelRow, `${dISO}|${rawName}`),
           });
         }
         if (personDays === 0) {
-          rows.push({ excelRow, raw, partyText: resolvedName, skipReason: 'No P/H days found in row' });
+          rows.push({ excelRow, raw, partyText: rawName, skipReason: 'No P/H days found in row' });
           skippedCount++;
         }
       } else if (importKind === 'subcontract') {
@@ -858,22 +853,21 @@ export function ImportScreen() {
           skippedCount++;
           continue;
         }
-        const aliasMatch = findAliasMatch(rawName, aliases, 'party');
         const openingPaise = colOpening >= 0 ? toPaise(raw[colOpening] as string | number) : 0;
         sourceTotalPaise += openingPaise;
         importableTotalPaise += openingPaise;
         rows.push({
           excelRow,
           raw,
-          partyText: aliasMatch ? `${rawName} → ${aliasMatch.canonicalName}` : rawName,
+          partyText: rawName,
           amountPaise: openingPaise,
-          dupId: makeImportDocId('parties', workbook.fileName, currentSheet.name, excelRow, aliasMatch?.canonicalName || rawName),
+          dupId: makeImportDocId('parties', workbook.fileName, currentSheet.name, excelRow, rawName),
         });
       }
     }
 
     return { rows, sourceTotalPaise, importableTotalPaise, skippedCount, flaggedCount };
-  }, [currentSheet, workbook, headerRow, importKind, colDate, colOutflow, colInflow, colParticular, colParty, colMode, colOpening, colDayStart, colWage, attMonth, colQty, colRate, colOpenMeter, colCloseMeter, colDiesel, targetSubcontractId, subcontracts, aliases, parties, assets]);
+  }, [currentSheet, workbook, headerRow, importKind, colDate, colOutflow, colInflow, colParticular, colParty, colMode, colOpening, colDayStart, colWage, attMonth, colQty, colRate, colOpenMeter, colCloseMeter, colDiesel, targetSubcontractId, subcontracts, parties, assets]);
 
   const reconciliation = computeReconciliation(preview.sourceTotalPaise, preview.importableTotalPaise);
 
@@ -1586,7 +1580,7 @@ export function ImportScreen() {
                   <tr>
                     <th className="px-3 py-2">Row</th>
                     <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">Party / Alias</th>
+                    <th className="px-3 py-2">Party</th>
                     <th className="px-3 py-2">Particular</th>
                     <th className="px-3 py-2 text-right">Amount</th>
                     <th className="px-3 py-2">Status / Flag</th>

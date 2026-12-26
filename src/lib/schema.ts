@@ -205,22 +205,6 @@ export interface CashHolder {
   updatedAt?: unknown;
 }
 
-export type AliasCategory = 'party' | 'site' | 'material' | 'asset' | 'work_type';
-
-export interface AliasEntry {
-  id: string;
-  category: AliasCategory;
-  rawText: string; // lowercase trimmed
-  canonicalId?: string;
-  canonicalName: string;
-  confirmed: boolean;
-  confirmedBy?: string;
-  deleted: boolean;
-  deletedReason?: string;
-  clientCreatedAt: string;
-  updatedAt?: unknown;
-}
-
 export type CashEntryType =
   | 'topup'
   | 'expense'

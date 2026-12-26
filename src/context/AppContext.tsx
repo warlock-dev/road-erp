@@ -11,7 +11,6 @@ import {
 } from '../lib/firestoreService';
 import {
   DEFAULT_COMPANY_SETTINGS,
-  type AliasEntry,
   type AlertEntry,
   type Asset,
   type AttendanceRecord,
@@ -183,7 +182,6 @@ interface AppContextValue {
   materials: Material[];
   assets: Asset[];
   cashHolders: CashHolder[];
-  aliases: AliasEntry[];
   cashEntries: CashEntry[];
   partyLedger: PartyLedgerEntry[];
   alerts: AlertEntry[];
@@ -243,7 +241,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [materials, setMaterials] = useState<Material[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [cashHolders, setCashHolders] = useState<CashHolder[]>([]);
-  const [aliases, setAliases] = useState<AliasEntry[]>([]);
   const [cashEntries, setCashEntries] = useState<CashEntry[]>([]);
   const [partyLedger, setPartyLedger] = useState<PartyLedgerEntry[]>([]);
   const [alerts, setAlerts] = useState<AlertEntry[]>([]);
@@ -318,7 +315,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setMaterials([]);
     setAssets([]);
     setCashHolders([]);
-    setAliases([]);
     setCashEntries([]);
     setPartyLedger([]);
     setAlerts([]);
@@ -448,7 +444,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       subscribeCollection<Material>('materials', (items, p, c) => { setMaterials(items); markMeta('materials', p, c); }, { onError: onSubErr('materials') }),
       subscribeCollection<Asset>('assets', (items, p, c) => { setAssets(items); markMeta('assets', p, c); }, { onError: onSubErr('assets') }),
       subscribeCollection<CashHolder>('cashHolders', (items, p, c) => { setCashHolders(items); markMeta('cashHolders', p, c); }, { onError: onSubErr('cashHolders') }),
-      subscribeCollection<AliasEntry>('aliases', (items, p, c) => { setAliases(items); markMeta('aliases', p, c); }, { onError: onSubErr('aliases') }),
       subscribeCollection<AlertEntry>('alerts', (items, p, c) => { setAlerts(items); markMeta('alerts', p, c); }, { orderField: 'date', orderDir: 'desc', max: 300 }),
       subscribeCollection<SummaryBalance>('summaryBalances', (items, p, c) => { setSummaryBalances(items); markMeta('summaryBalances', p, c); }),
       subscribeCollection<SummaryDaily>('summaryDaily', (items, p, c) => { setSummaryDaily(items); markMeta('summaryDaily', p, c); }, { orderField: 'date', orderDir: 'desc', max: 2500 }),
@@ -843,7 +838,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const vMaterials = tourOverride?.materials ?? materials;
   const vAssets = tourOverride?.assets ?? assets;
   const vCashHolders = tourOverride?.cashHolders ?? cashHolders;
-  const vAliases = tourOverride?.aliases ?? aliases;
   const vCashEntries = tourOverride?.cashEntries ?? cashEntries;
   const vPartyLedger = tourOverride?.partyLedger ?? partyLedger;
   const vAlerts = tourOverride?.alerts ?? alerts;
@@ -933,7 +927,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       materials: vMaterials,
       assets: vAssets,
       cashHolders: vCashHolders,
-      aliases: vAliases,
       selectedProjectId,
       setSelectedProjectId,
       summaryBalances: vSummaryBalances,
@@ -948,7 +941,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       vMaterials,
       vAssets,
       vCashHolders,
-      vAliases,
       selectedProjectId,
       vSummaryBalances,
       vSummaryDaily,
@@ -1056,7 +1048,6 @@ export interface MastersSlice {
   materials: Material[];
   assets: Asset[];
   cashHolders: CashHolder[];
-  aliases: AliasEntry[];
   selectedProjectId: string;
   setSelectedProjectId: (id: string) => void;
   summaryBalances: SummaryBalance[];

@@ -1,4 +1,3 @@
-import type { AliasCategory, AliasEntry } from './schema';
 import { formatDDMMYYYY, todayISO } from './dates';
 
 /**
@@ -174,26 +173,6 @@ export function isSubtotalOrSummaryRow(cells: unknown[]): { isSubtotal: boolean;
 export function isDittoMark(val: unknown): boolean {
   const s = String(val ?? '').trim();
   return s === '"' || s === '""' || s === "''" || s === '〃' || s === '-do-' || s.toLowerCase() === 'do';
-}
-
-export function normalizeAliasKey(text: string): string {
-  return text.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-export function findAliasMatch(
-  rawText: string,
-  aliases: AliasEntry[],
-  category?: AliasCategory
-): AliasEntry | undefined {
-  const key = normalizeAliasKey(rawText);
-  if (!key) return undefined;
-  return aliases.find(
-    (a) =>
-      !a.deleted &&
-      a.confirmed &&
-      (!category || a.category === category) &&
-      normalizeAliasKey(a.rawText) === key
-  );
 }
 
 /**
