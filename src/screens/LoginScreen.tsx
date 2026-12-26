@@ -273,7 +273,7 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id`}
         </button>
 
         <p className="mt-5 text-center text-[11px] text-slate-400">
-          First account created becomes Owner. All subsequent accounts wait for Owner activation.
+          Authorized access only. Contact your administrator for account activation.
         </p>
       </div>
     </div>
