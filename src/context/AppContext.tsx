@@ -92,6 +92,7 @@ export const ROUTE_COLLECTIONS: Record<string, LazyCollectionKey[]> = {
   ledgers: ['partyLedger'],
   subcontracts: ['subcontracts', 'subcontractEntries', 'partyLedger'],
   attendance: ['attendance'],
+  deployment: ['machineLogs', 'attendance'],
   paymentRun: ['partyLedger', 'paymentRuns'],
   fleet: ['fuelPurchases', 'machineLogs', 'cashEntries'],
   plant: [

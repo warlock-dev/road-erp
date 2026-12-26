@@ -3012,4 +3012,154 @@ export async function restoreSoftDeletedDoc(
   await batch.commit();
 }
 
+// =========================================================================
+// LIVE DEPLOYMENT BOARD: 1-Click Shift Machine / Staff Between Projects
+// =========================================================================
+
+export async function shiftAssetDeployment(
+  actor: UserProfile,
+  settings: CompanySettings,
+  opts: {
+    asset: Asset;
+    fromProjectId: string;
+    fromProjectName: string;
+    toProjectId: string;
+    toProjectName: string;
+    moveDate: string;
+    openReadingTenths?: number;
+    closeReadingTenths?: number;
+    transitDieselMl?: number;
+    dieselTankProjectId?: string; // which project tank supplied transit diesel
+    reason: string;
+  }
+): Promise<void> {
+  const firestore = requireDb();
+  if (actor.role !== 'owner' && isDateLocked(opts.moveDate, settings.lockedUntilDate)) {
+    throw new Error(`Date ${opts.moveDate} is inside the locked period.`);
+  }
+  const nowIso = new Date().toISOString();
+  const batch = writeBatch(firestore);
+
+  // 1) Update asset's live deployment pointer
+  batch.set(
+    doc(firestore, 'assets', opts.asset.id),
+    cleanUndefined({
+      ...opts.asset,
+      currentProjectId: opts.toProjectId,
+      deployedSince: opts.moveDate,
+      deleted: false,
+      updatedAt: serverTimestamp(),
+    }),
+    { merge: true }
+  );
+
+  // 2) Record a travel MachineLog capturing the exact shift + meter continuity + transit diesel
+  const logId = newClientId('mlog');
+  const dieselMl = Math.max(0, Math.round(opts.transitDieselMl || 0));
+  const runningMinutes =
+    opts.openReadingTenths !== undefined &&
+    opts.closeReadingTenths !== undefined &&
+    opts.closeReadingTenths > opts.openReadingTenths
+      ? Math.round((opts.closeReadingTenths - opts.openReadingTenths) * 6)
+      : 0;
+  const remark = `SHIFT: ${opts.fromProjectName} -> ${opts.toProjectName}${opts.reason.trim() ? ` | ${opts.reason.trim()}` : ''}`.slice(0, 500);
+
+  const shiftLog: MachineLog = {
+    id: logId,
+    date: opts.moveDate,
+    fy: getFY(opts.moveDate, settings.fyStartMonth),
+    projectId: opts.toProjectId,
+    assetId: opts.asset.id,
+    assetCode: opts.asset.code,
+    assetName: opts.asset.name,
+    assetType: opts.asset.type,
+    status: 'travel',
+    openReadingTenths: opts.openReadingTenths,
+    closeReadingTenths: opts.closeReadingTenths ?? opts.openReadingTenths,
+    runningMinutes,
+    dieselMl,
+    remarks: remark,
+    createdBy: actor.uid,
+    deleted: false,
+    clientCreatedAt: nowIso,
+  };
+  batch.set(
+    doc(firestore, 'machineLogs', logId),
+    cleanUndefined({ ...shiftLog, updatedAt: serverTimestamp() })
+  );
+
+  // 3) Deduct transit diesel from selected tank (old site or new site)
+  if (dieselMl > 0) {
+    const tankProj = opts.dieselTankProjectId || opts.fromProjectId || opts.toProjectId;
+    batch.set(
+      doc(firestore, 'summaryBalances', `tank_${tankProj}`),
+      {
+        id: `tank_${tankProj}`,
+        entityType: 'tank',
+        entityId: tankProj,
+        balancePaise: increment(-dieselMl),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  // 4) Full audit history on the asset
+  appendAudit(
+    batch,
+    actor,
+    'update',
+    'assets',
+    opts.asset.id,
+    { currentProjectId: opts.asset.currentProjectId || opts.fromProjectId, deployedSince: opts.asset.deployedSince || '' },
+    { currentProjectId: opts.toProjectId, deployedSince: opts.moveDate, transitDieselMl: dieselMl },
+    remark
+  );
+
+  await batch.commit();
+}
+
+export async function shiftStaffDeployment(
+  actor: UserProfile,
+  opts: {
+    person: Party;
+    fromProjectName: string;
+    toProjectId: string;
+    toProjectName: string;
+    moveDate: string;
+    reason: string;
+  }
+): Promise<void> {
+  const firestore = requireDb();
+  const batch = writeBatch(firestore);
+  const nextProjectIds = Array.from(new Set([...(opts.person.projectIds || []), opts.toProjectId]));
+  const remark = `SHIFT: ${opts.fromProjectName} -> ${opts.toProjectName}${opts.reason.trim() ? ` | ${opts.reason.trim()}` : ''}`.slice(0, 500);
+
+  batch.set(
+    doc(firestore, 'parties', opts.person.id),
+    cleanUndefined({
+      ...opts.person,
+      projectIds: nextProjectIds,
+      currentProjectId: opts.toProjectId,
+      deployedSince: opts.moveDate,
+      deleted: false,
+      updatedAt: serverTimestamp(),
+    }),
+    { merge: true }
+  );
+
+  appendAudit(
+    batch,
+    actor,
+    'update',
+    'parties',
+    opts.person.id,
+    { currentProjectId: opts.person.currentProjectId || '', deployedSince: opts.person.deployedSince || '' },
+    { currentProjectId: opts.toProjectId, deployedSince: opts.moveDate },
+    remark
+  );
+
+  await batch.commit();
+}
+
 export type { Project, Party, Material, Asset, CashHolder, AliasEntry, SummaryDaily, SummaryBalance };

@@ -96,6 +96,8 @@ export interface Party {
   openingBalancePaise: number; // positive = we owe party, negative = advance paid ahead
   openingDate: string; // YYYY-MM-DD or ""
   projectIds: string[];
+  currentProjectId?: string; // Live Deployment Board: current site (staff/labour)
+  deployedSince?: string; // YYYY-MM-DD
   active: boolean;
   deleted: boolean;
   deletedReason?: string;
@@ -180,6 +182,8 @@ export interface Asset {
   fuelNormMlPerHr?: number; // optional — never invented
   hireBasis?: 'hour' | 'day' | 'month' | 'trip';
   defaultHireRatePaise?: number;
+  currentProjectId?: string; // Live Deployment Board: current site
+  deployedSince?: string; // YYYY-MM-DD
   active: boolean;
   deleted: boolean;
   deletedReason?: string;

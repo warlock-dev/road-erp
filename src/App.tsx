@@ -11,6 +11,7 @@ const CashbookScreen = lazy(() => import('./screens/CashbookScreen').then((m) =>
 const LedgersScreen = lazy(() => import('./screens/LedgersScreen').then((m) => ({ default: m.LedgersScreen })));
 const SubcontractsScreen = lazy(() => import('./screens/SubcontractsScreen').then((m) => ({ default: m.SubcontractsScreen })));
 const AttendanceScreen = lazy(() => import('./screens/AttendanceScreen').then((m) => ({ default: m.AttendanceScreen })));
+const DeploymentScreen = lazy(() => import('./screens/DeploymentScreen').then((m) => ({ default: m.DeploymentScreen })));
 const PaymentRunScreen = lazy(() => import('./screens/PaymentRunScreen').then((m) => ({ default: m.PaymentRunScreen })));
 const FleetScreen = lazy(() => import('./screens/FleetScreen').then((m) => ({ default: m.FleetScreen })));
 const PlantScreen = lazy(() => import('./screens/PlantScreen').then((m) => ({ default: m.PlantScreen })));
@@ -109,6 +110,7 @@ function AppShell() {
         {route === 'cashbook' && <CashbookScreen />}
         {route === 'subcontracts' && <SubcontractsScreen />}
         {route === 'attendance' && <AttendanceScreen />}
+        {route === 'deployment' && <DeploymentScreen />}
         {route === 'paymentRun' && <PaymentRunScreen />}
         {route === 'fleet' && <FleetScreen />}
         {route === 'plant' && <PlantScreen />}

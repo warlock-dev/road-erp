@@ -27,6 +27,7 @@ import {
   FileText,
   LayoutGrid,
   X,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../lib/i18n';
@@ -42,6 +43,7 @@ export type RouteKey =
   | 'attendance'
   | 'paymentRun'
   | 'fleet'
+  | 'deployment'
   | 'plant'
   | 'operations'
   | 'dashboards'
@@ -127,6 +129,7 @@ export function Layout({ route, setRoute, children }: LayoutProps) {
     { key: 'cashbook', label: t('cashbook'), icon: <Wallet className="h-[18px] w-[18px]" />, visible: true, group: 'Daily Site' },
     { key: 'attendance', label: t('attendance'), icon: <Users className="h-[18px] w-[18px]" />, visible: role === 'owner' || role === 'accountant' || role === 'munshi', group: 'Daily Site' },
     { key: 'fleet', label: t('fleet'), icon: <Fuel className="h-[18px] w-[18px]" />, visible: true, group: 'Daily Site' },
+    { key: 'deployment', label: 'Live Deployment', icon: <ArrowRightLeft className="h-[18px] w-[18px]" />, visible: true, group: 'Daily Site' },
 
     { key: 'subcontracts', label: t('subcontracts'), icon: <ClipboardList className="h-[18px] w-[18px]" />, visible: role !== 'plant', group: 'Work & Material' },
     { key: 'plant', label: t('plant'), icon: <Flame className="h-[18px] w-[18px]" />, visible: true, group: 'Work & Material' },

@@ -19,6 +19,7 @@ import {
   FileText,
   Banknote,
   ChevronRight,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { buildWhatsAppShareUrl, formatDailySummaryWhatsApp } from '../lib/intelligenceUtils';
 import { useApp } from '../context/AppContext';
@@ -106,7 +107,7 @@ export function HomeScreen({ setRoute }: { setRoute: (r: RouteKey) => void }) {
     { key: 'subcontracts', label: t('subcontracts'), icon: <ClipboardList className="h-4 w-4" />, tone: 'bg-indigo-50 text-indigo-700 border-indigo-200/80 hover:bg-indigo-100' },
     { key: 'plant', label: t('plant'), icon: <Flame className="h-4 w-4" />, tone: 'bg-orange-50 text-orange-700 border-orange-200/80 hover:bg-orange-100' },
     { key: 'paymentRun', label: t('paymentRun'), icon: <Banknote className="h-4 w-4" />, tone: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100' },
-    { key: 'reports', label: 'All PDFs', icon: <FileText className="h-4 w-4" />, tone: 'bg-rose-50 text-rose-700 border-rose-200/80 hover:bg-rose-100' },
+    { key: 'deployment', label: 'Shift Site', icon: <ArrowRightLeft className="h-4 w-4" />, tone: 'bg-violet-50 text-violet-700 border-violet-200/80 hover:bg-violet-100' },
   ];
 
   const tankStockL =
