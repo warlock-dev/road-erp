@@ -2925,7 +2925,7 @@ export async function restoreSoftDeletedDoc(
     if (ce.partyId && !ce.linkedRef) {
       const partyDelta = inflow ? 0 : -ce.amountPaise;
       batch.set(
-        doc(firestore, 'partyLedger', `pl_ce_${ce.id}`),
+        doc(firestore, 'partyLedger', `pl_${ce.id}`),
         { deleted: false, deletedReason: '', updatedAt: serverTimestamp() },
         { merge: true }
       );
