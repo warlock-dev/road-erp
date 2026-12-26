@@ -49,16 +49,25 @@ export function PaymentRunScreen() {
   const canRun = profile?.role === 'owner' || profile?.role === 'accountant';
 
   const calculatedLines = useMemo(() => {
+    // Phase 4: Group ledger by party ONCE — O(P + L) instead of O(P * L)!
+    const ledgerByParty = new Map<string, typeof partyLedger>();
+    for (const l of partyLedger) {
+      if (l.deleted) continue;
+      if (
+        selectedProjectId &&
+        l.projectId !== selectedProjectId &&
+        !(!l.projectId && l.sourceType === 'payment_run')
+      ) {
+        continue;
+      }
+      const list = ledgerByParty.get(l.partyId);
+      if (list) list.push(l);
+      else ledgerByParty.set(l.partyId, [l]);
+    }
+
     const rows: PaymentRunLine[] = [];
     for (const p of parties) {
-      const pLedger = partyLedger.filter(
-        (l) =>
-          !l.deleted &&
-          l.partyId === p.id &&
-          (!selectedProjectId ||
-            l.projectId === selectedProjectId ||
-            (!l.projectId && l.sourceType === 'payment_run'))
-      );
+      const pLedger = ledgerByParty.get(p.id) || [];
       const calc = computeWeeklyPayable(selectedProjectId ? 0 : p.openingBalancePaise, pLedger, fromDate, toDate);
       if (
         calc.oldDuePaise === 0 &&

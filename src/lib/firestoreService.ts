@@ -1434,18 +1434,25 @@ export async function saveAttendanceBatch(
     const isLast = i + CHUNK_SIZE >= records.length;
     const batch = writeBatch(firestore);
 
-    for (const rec of slice) {
-      // Idempotent retry safety: prefer caller-provided oldById, fallback to reading doc once when absent
-      // so retrying after a partial chunk failure computes delta = 0 for already-committed rows.
-      let old = oldById.get(rec.id);
-      if (!old) {
-        try {
-          const existingSnap = await getDoc(doc(firestore, 'attendance', rec.id));
-          if (existingSnap.exists()) old = existingSnap.data() as AttendanceRecord;
-        } catch {
-          // Offline miss — proceed as new record
+    // Phase 4: Batch-fetch any missing `old` attendance docs in ONE parallel round-trip
+    // per chunk instead of sequential one-at-a-time getDoc calls inside the loop!
+    const missingIds = slice.filter((rec) => !oldById.has(rec.id)).map((rec) => rec.id);
+    const fetchedOldMap = new Map<string, AttendanceRecord>();
+    if (missingIds.length > 0) {
+      try {
+        const snaps = await Promise.all(
+          missingIds.map((id) => getDoc(doc(firestore, 'attendance', id)))
+        );
+        for (const s of snaps) {
+          if (s.exists()) fetchedOldMap.set(s.id, s.data() as AttendanceRecord);
         }
+      } catch {
+        // Offline miss — proceed with oldById only
       }
+    }
+
+    for (const rec of slice) {
+      const old = oldById.get(rec.id) ?? fetchedOldMap.get(rec.id);
 
       batch.set(
         doc(firestore, 'attendance', rec.id),

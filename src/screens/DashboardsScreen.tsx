@@ -100,62 +100,125 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
     [assets, machineLogs, fuelPurchases, cashEntries]
   );
 
-  // Side-by-side multi-project profitability & progress summary
+  // Phase 4: Single-pass per-project aggregation — O(P + sum(collections)) instead of O(P * 14 * N)!
   const projectCards = useMemo(() => {
-    return projects.map((proj) => {
-      const directCashMat = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'material')
-        .reduce((s, x) => s + x.amountPaise, 0);
-      const directCashDiesel = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'diesel')
-        .reduce((s, x) => s + x.amountPaise, 0);
-      const directCashMachine = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'machine')
-        .reduce((s, x) => s + x.amountPaise, 0);
-      const directCashLabour = cashEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'expense' && !x.linkedRef && x.costBucket === 'labour')
-        .reduce((s, x) => s + x.amountPaise, 0);
-      const matCost = procurements
-        .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.amountPaise, 0) + directCashMat;
-      const dieselCost = fuelPurchases
-        .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.amountPaise, 0) + directCashDiesel;
-      const machineCost = machineLogs
-        .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + (x.hireAmountPaise || 0), 0) + directCashMachine;
-      const labourCost = attendance
-        .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.wageEarnedPaise + x.khorakiPaise, 0) + directCashLabour;
-      const subcontractCost = subcontractEntries
-        .filter((x) => !x.deleted && x.projectId === proj.id && x.entryType === 'measurement')
-        .reduce((s, x) => s + (x.amountPaise || 0), 0);
-      const overheadCash = cashEntries
-        .filter(
-          (x) =>
-            !x.deleted &&
-            x.projectId === proj.id &&
-            x.entryType === 'expense' &&
-            !x.linkedRef &&
-            x.costBucket === 'overhead'
-        )
-        .reduce((s, x) => s + x.amountPaise, 0);
-      const rentCost = rentDues
-        .filter((x) => !x.deleted && x.projectId === proj.id)
-        .reduce((s, x) => s + x.duePaise, 0);
-      const miscCost = canSeeMisc
-        ? cashEntries
-            .filter(
-              (x) =>
-                !x.deleted &&
-                x.projectId === proj.id &&
-                x.entryType === 'expense' &&
-                !x.linkedRef &&
-                x.costBucket === 'misc_demand'
-            )
-            .reduce((s, x) => s + x.amountPaise, 0)
-        : 0;
+    type Agg = {
+      mat: number;
+      diesel: number;
+      machine: number;
+      labour: number;
+      subcontract: number;
+      overheadCash: number;
+      rent: number;
+      misc: number;
+      grossBilled: number;
+      netBilled: number;
+      received: number;
+      dprLengthMm: number;
+      dispatchLengthMm: number;
+      boqValue: number;
+    };
+    const aggMap = new Map<string, Agg>();
+    const getAgg = (projectId: string | undefined): Agg | null => {
+      if (!projectId) return null;
+      let a = aggMap.get(projectId);
+      if (!a) {
+        a = {
+          mat: 0,
+          diesel: 0,
+          machine: 0,
+          labour: 0,
+          subcontract: 0,
+          overheadCash: 0,
+          rent: 0,
+          misc: 0,
+          grossBilled: 0,
+          netBilled: 0,
+          received: 0,
+          dprLengthMm: 0,
+          dispatchLengthMm: 0,
+          boqValue: 0,
+        };
+        aggMap.set(projectId, a);
+      }
+      return a;
+    };
 
+    for (const x of cashEntries) {
+      if (x.deleted || x.entryType !== 'expense' || x.linkedRef) continue;
+      const a = getAgg(x.projectId);
+      if (!a) continue;
+      if (x.costBucket === 'material') a.mat += x.amountPaise;
+      else if (x.costBucket === 'diesel') a.diesel += x.amountPaise;
+      else if (x.costBucket === 'machine') a.machine += x.amountPaise;
+      else if (x.costBucket === 'labour') a.labour += x.amountPaise;
+      else if (x.costBucket === 'overhead') a.overheadCash += x.amountPaise;
+      else if (x.costBucket === 'misc_demand' && canSeeMisc) a.misc += x.amountPaise;
+    }
+    for (const x of procurements) {
+      if (x.deleted) continue;
+      const a = getAgg(x.projectId);
+      if (a) a.mat += x.amountPaise;
+    }
+    for (const x of fuelPurchases) {
+      if (x.deleted) continue;
+      const a = getAgg(x.projectId);
+      if (a) a.diesel += x.amountPaise;
+    }
+    for (const x of machineLogs) {
+      if (x.deleted) continue;
+      const a = getAgg(x.projectId);
+      if (a) a.machine += x.hireAmountPaise || 0;
+    }
+    for (const x of attendance) {
+      if (x.deleted) continue;
+      const a = getAgg(x.projectId);
+      if (a) a.labour += x.wageEarnedPaise + x.khorakiPaise;
+    }
+    for (const x of subcontractEntries) {
+      if (x.deleted || x.entryType !== 'measurement') continue;
+      const a = getAgg(x.projectId);
+      if (a) a.subcontract += x.amountPaise || 0;
+    }
+    for (const x of rentDues) {
+      if (x.deleted) continue;
+      const a = getAgg(x.projectId);
+      if (a) a.rent += x.duePaise;
+    }
+    for (const b of raBills) {
+      if (b.deleted) continue;
+      const a = getAgg(b.projectId);
+      if (!a) continue;
+      a.grossBilled += b.grossPaise;
+      a.netBilled += b.netPaise;
+      a.received += b.receivedPaise;
+    }
+    for (const d of dprEntries) {
+      if (d.deleted) continue;
+      const a = getAgg(d.projectId);
+      if (a) a.dprLengthMm += d.lengthMm;
+    }
+    for (const d of dispatchTrips) {
+      if (d.deleted) continue;
+      const a = getAgg(d.projectId);
+      if (a) a.dispatchLengthMm += d.lengthMm || 0;
+    }
+    for (const b of boqItems) {
+      if (b.deleted) continue;
+      const a = getAgg(b.projectId);
+      if (a) a.boqValue += calcBoqValuePaise(b.executedQtyScaled || 0, b.boqRatePaise);
+    }
+
+    return projects.map((proj) => {
+      const a = aggMap.get(proj.id);
+      const matCost = a?.mat || 0;
+      const dieselCost = a?.diesel || 0;
+      const machineCost = a?.machine || 0;
+      const labourCost = a?.labour || 0;
+      const subcontractCost = a?.subcontract || 0;
+      const overheadCash = a?.overheadCash || 0;
+      const rentCost = a?.rent || 0;
+      const miscCost = a?.misc || 0;
       const totalCost =
         matCost +
         dieselCost +
@@ -166,24 +229,14 @@ export function DashboardsScreen({ setRoute }: { setRoute: (r: RouteKey) => void
         rentCost +
         miscCost;
 
-      const pBills = raBills.filter((b) => !b.deleted && b.projectId === proj.id);
-      const grossBilled = pBills.reduce((s, b) => s + b.grossPaise, 0);
-      const netBilled = pBills.reduce((s, b) => s + b.netPaise, 0);
-      const received = pBills.reduce((s, b) => s + b.receivedPaise, 0);
+      const grossBilled = a?.grossBilled || 0;
+      const netBilled = a?.netBilled || 0;
+      const received = a?.received || 0;
       const receivable = calcRaPendingPaise(netBilled, received);
 
       // Avoid double-counting road length: use DPR length if present, otherwise fall back to dispatchTrips length!
-      const dprLengthMm = dprEntries
-        .filter((d) => !d.deleted && d.projectId === proj.id)
-        .reduce((s, d) => s + d.lengthMm, 0);
-      const dispatchLengthMm = dispatchTrips
-        .filter((d) => !d.deleted && d.projectId === proj.id)
-        .reduce((s, d) => s + (d.lengthMm || 0), 0);
-      const cumLengthMm = dprLengthMm > 0 ? dprLengthMm : dispatchLengthMm;
-
-      const boqValue = boqItems
-        .filter((b) => !b.deleted && b.projectId === proj.id)
-        .reduce((s, b) => s + calcBoqValuePaise(b.executedQtyScaled || 0, b.boqRatePaise), 0);
+      const cumLengthMm = (a?.dprLengthMm || 0) > 0 ? (a?.dprLengthMm || 0) : (a?.dispatchLengthMm || 0);
+      const boqValue = a?.boqValue || 0;
 
       return {
         proj,
